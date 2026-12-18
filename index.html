@@ -3,331 +3,707 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FE: Fortune's Weave — Stat OCR & Local Cache</title>
+  <title>Fire Emblem: Fortune's Weave — Stat Extractor & Roster Cache</title>
+  <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Tesseract.js v5 -->
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <!-- Google Fonts: Cinzel & Inter -->
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
-    body { background-color: #0f172a; color: #f8fafc; }
-    canvas { max-width: 100%; height: auto; border-radius: 0.5rem; }
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #0b1417;
+      color: #e2e8f0;
+    }
+    .font-serif-fe {
+      font-family: 'Cinzel', serif;
+    }
+    /* Custom scrollbar for roster list */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f1d22; }
+    ::-webkit-scrollbar-thumb { background: #264650; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #d4af37; }
   </style>
 </head>
-<body class="p-6 max-w-6xl mx-auto font-sans">
+<body class="min-h-screen flex flex-col">
 
-  <header class="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-slate-700 pb-4">
-    <div>
-      <h1 class="text-2xl font-bold text-amber-400">Fortune's Weave — Unit Stat Extractor</h1>
-      <p class="text-sm text-slate-400">Paste (Ctrl+V), drop, or select a status screenshot to crop ROIs, run OCR, and cache locally.</p>
-    </div>
-    <div class="flex gap-2">
-      <button id="exportJsonBtn" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded text-sm font-medium">Export JSON</button>
-      <button id="clearCacheBtn" class="px-3 py-1.5 bg-rose-900/60 hover:bg-rose-800 text-rose-200 rounded text-sm font-medium">Clear Cache</button>
+  <!-- Top Navigation Header -->
+  <header class="bg-[#102026] border-b border-[#243f49] px-4 py-3 sm:px-6">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-amber-300 font-serif-fe font-bold text-lg">
+          FW
+        </div>
+        <div>
+          <h1 class="font-serif-fe text-lg sm:text-xl font-bold text-amber-300 tracking-wide">
+            Fortune’s Weave — Unit Stat Extractor
+          </h1>
+          <p class="text-xs text-slate-400">
+            Supports both <span class="text-slate-200">View Status</span> &amp; <span class="text-slate-200">Merge Causality</span> screens (16:9)
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="copyJsonBtn" class="px-3 py-1.5 bg-[#19313a] hover:bg-[#22424e] border border-[#2d5361] text-slate-200 rounded-lg text-xs font-medium transition">
+          Copy JSON
+        </button>
+        <button id="exportJsonBtn" class="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 rounded-lg text-xs font-medium transition">
+          Download JSON
+        </button>
+        <button id="clearCacheBtn" class="px-3 py-1.5 bg-rose-950/60 hover:bg-rose-900/70 border border-rose-800/60 text-rose-200 rounded-lg text-xs font-medium transition">
+          Clear Cache
+        </button>
+      </div>
     </div>
   </header>
 
-  <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-    <!-- Left Column: Image Intake & Visual ROI Preview -->
-    <div class="lg:col-span-2 space-y-4">
-      <div id="dropzone" class="border-2 border-dashed border-slate-600 hover:border-amber-400 rounded-lg p-6 text-center cursor-pointer transition bg-slate-800/40">
-        <p class="text-slate-300 font-medium">Click to upload a screenshot, drag & drop here, or press <kbd class="px-1.5 py-0.5 bg-slate-700 rounded text-xs">Ctrl+V</kbd></p>
+  <!-- Toast Notification Banner (replaces alert/confirm) -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+    <!-- Left 7 Columns: Screenshot Intake, Visual ROI Overlay & Preprocessed Patches -->
+    <section class="lg:col-span-7 flex flex-col gap-4">
+
+      <!-- Dropzone / Paste Area -->
+      <div id="dropzone" class="border-2 border-dashed border-[#2b4c58] hover:border-amber-400/80 bg-[#102026]/70 rounded-xl p-5 text-center cursor-pointer transition group">
+        <div class="flex flex-col items-center justify-center gap-1.5">
+          <p class="text-sm font-medium text-slate-200 group-hover:text-amber-300 transition">
+            Paste screenshot (<kbd class="px-1.5 py-0.5 bg-[#1b333c] border border-[#325866] rounded text-xs text-amber-200">Ctrl+V</kbd>), drag &amp; drop, or click to browse
+          </p>
+          <p class="text-xs text-slate-400">
+            Automatically normalizes 720p / 1080p / 4K screenshots and crops the upper unit card
+          </p>
+        </div>
         <input type="file" id="fileInput" accept="image/*" class="hidden" />
       </div>
 
-      <div class="relative bg-slate-900 border border-slate-700 rounded-lg p-2">
-        <div class="flex justify-between items-center mb-2 px-1">
-          <span class="text-xs uppercase tracking-wider text-slate-400">ROI Overlay Preview</span>
-          <div class="flex items-center gap-3">
-            <label class="text-xs text-slate-300 flex items-center gap-1.5">
-              <input type="checkbox" id="binarizeToggle" checked class="accent-amber-400" />
-              High-Contrast Thresholding
+      <!-- Canvas Preview Card -->
+      <div class="bg-[#102026] border border-[#243f49] rounded-xl p-3 sm:p-4 flex flex-col gap-3 shadow-lg">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wider text-amber-300/90">ROI Calibration Overlay</span>
+            <span id="resolutionBadge" class="text-[11px] px-2 py-0.5 rounded bg-[#182e36] text-slate-400">No image</span>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-3">
+            <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
+              <input type="checkbox" id="showBoxesToggle" checked class="accent-amber-400 rounded" />
+              Show Boxes
             </label>
-            <button id="runOcrBtn" disabled class="px-4 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold rounded text-sm transition">
-              Scan Stats
+            <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
+              <input type="checkbox" id="autoScanToggle" checked class="accent-amber-400 rounded" />
+              Auto-Scan on Load
+            </label>
+            <button id="scanBtn" disabled class="px-4 py-1.5 bg-amber-400 hover:bg-amber-300 disabled:opacity-40 disabled:pointer-events-none text-slate-950 font-semibold rounded-lg text-xs transition shadow">
+              Re-Scan Image
             </button>
           </div>
         </div>
-        <canvas id="previewCanvas" width="1280" height="720" class="w-full bg-slate-950"></canvas>
-      </div>
 
-      <!-- Debug strip showing exact cropped/preprocessed patches sent to Tesseract -->
-      <div>
-        <span class="text-xs uppercase tracking-wider text-slate-400 block mb-2">Preprocessed OCR Crops (2.5x Upscaled)</span>
-        <div id="cropDebugStrip" class="flex flex-wrap gap-2 bg-slate-900 p-3 rounded-lg border border-slate-800 min-h-[64px]">
-          <span class="text-xs text-slate-500 italic">Load an image to inspect cropped stat patches...</span>
-        </div>
-      </div>
-    </div>
-
-    <!-- Right Column: Parsed Output & Local Cache -->
-    <div class="space-y-4">
-      <div class="bg-slate-800/60 border border-slate-700 rounded-lg p-4">
-        <div class="flex justify-between items-center mb-3">
-          <h2 class="font-semibold text-amber-300">Parsed Unit Record</h2>
-          <span id="statusBadge" class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-300">Idle</span>
+        <!-- Responsive Canvas Wrapper -->
+        <div class="relative w-full bg-[#070d10] rounded-lg overflow-hidden border border-[#1d343d] flex items-center justify-center min-h-[240px]">
+          <canvas id="previewCanvas" class="w-full h-auto block"></canvas>
+          <div id="emptyCanvasHint" class="absolute inset-0 flex flex-col items-center justify-center text-slate-500 pointer-events-none p-4 text-center">
+            <span class="text-sm">Waiting for a 16:9 Fortune’s Weave screenshot...</span>
+            <span class="text-xs mt-1 text-slate-600">Upper unit box shares identical coordinates across View Status &amp; Merge Causality</span>
+          </div>
         </div>
 
-        <form id="statForm" class="space-y-3 text-sm">
-          <div class="grid grid-cols-2 gap-2">
+        <!-- Fine-Tune Nudge Controls (in case capture card has slight overscan) -->
+        <details class="text-xs text-slate-400 bg-[#0c181d] border border-[#1e353e] rounded-lg px-3 py-2">
+          <summary class="cursor-pointer font-medium text-slate-300 select-none">
+            Optional: Global Offset Calibration (for capture cards with borders/overscan)
+          </summary>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 pb-1">
             <div>
-              <label class="block text-xs text-slate-400 mb-1">Character Name</label>
-              <input type="text" id="field_name" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-white" placeholder="e.g. Leda" />
+              <label class="block text-[11px] mb-1">X Offset (%): <span id="offsetXVal" class="text-amber-300">0.0</span></label>
+              <input type="range" id="offsetX" min="-0.04" max="0.04" step="0.001" value="0" class="w-full accent-amber-400" />
             </div>
             <div>
-              <label class="block text-xs text-slate-400 mb-1">Level</label>
-              <input type="number" id="field_lv" class="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-white" />
+              <label class="block text-[11px] mb-1">Y Offset (%): <span id="offsetYVal" class="text-amber-300">0.0</span></label>
+              <input type="range" id="offsetY" min="-0.04" max="0.04" step="0.001" value="0" class="w-full accent-amber-400" />
+            </div>
+            <div>
+              <label class="block text-[11px] mb-1">Luminance Cutoff: <span id="threshVal" class="text-amber-300">148</span></label>
+              <input type="range" id="threshSlider" min="95" max="205" step="1" value="148" class="w-full accent-amber-400" />
+            </div>
+            <div class="flex items-end">
+              <button id="resetCalibBtn" class="w-full py-1 px-2 bg-[#182f37] hover:bg-[#22414c] text-slate-200 rounded border border-[#2c515e]">
+                Reset Offsets
+              </button>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <!-- Preprocessed OCR Crops Debug Strip -->
+      <div class="bg-[#102026] border border-[#243f49] rounded-xl p-3 sm:p-4">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-300">Preprocessed OCR Crops (3x Upscaled &amp; Binarized)</span>
+          <span class="text-[11px] text-slate-400">Verify crisp black glyphs on white</span>
+        </div>
+        <div id="cropStrip" class="flex flex-wrap gap-2.5 min-h-[58px] items-center">
+          <span class="text-xs text-slate-500 italic">Cropped ROIs will appear here once an image is loaded.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right 5 Columns: Extracted Fields, Rating Checksum Validation & LocalStorage Roster -->
+    <section class="lg:col-span-5 flex flex-col gap-4">
+
+      <!-- Extracted Unit Card -->
+      <div class="bg-[#102026] border border-[#243f49] rounded-xl p-4 shadow-lg">
+        <div class="flex items-center justify-between gap-2 border-b border-[#203942] pb-3 mb-3">
+          <div>
+            <h2 class="font-serif-fe text-base font-bold text-amber-300">Extracted Unit Stats</h2>
+            <p class="text-[11px] text-slate-400">Edit any field manually if needed before saving</p>
+          </div>
+          <span id="ocrStatusBadge" class="text-xs font-medium px-2.5 py-1 rounded-full bg-[#193038] text-slate-300">
+            Ready
+          </span>
+        </div>
+
+        <!-- Rating Checksum Validation Banner -->
+        <div id="checksumBanner" class="mb-3 px-3 py-2 rounded-lg border border-[#26434e] bg-[#0c181d] flex items-center justify-between text-xs">
+          <div class="flex items-center gap-2">
+            <span id="checksumIcon" class="text-slate-400 font-bold">•</span>
+            <span id="checksumText" class="text-slate-300">Rating Checksum: Waiting for scan</span>
+          </div>
+          <span id="checksumMath" class="font-mono text-[11px] text-slate-400">0 / 0</span>
+        </div>
+
+        <form id="unitForm" class="space-y-3 text-sm">
+          <!-- Identity Row: Name & Class -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[11px] font-medium text-slate-400 mb-1">Character Name</label>
+              <input type="text" id="in_name" placeholder="e.g. Cai, Esmeralda"
+                class="w-full bg-[#0a1418] border border-[#274550] focus:border-amber-400 focus:outline-none rounded-lg px-2.5 py-1.5 text-white font-medium" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-medium text-slate-400 mb-1">Class</label>
+              <input type="text" id="in_class" placeholder="e.g. Caladrius"
+                class="w-full bg-[#0a1418] border border-[#274550] focus:border-amber-400 focus:outline-none rounded-lg px-2.5 py-1.5 text-white font-medium" />
             </div>
           </div>
 
-          <div class="grid grid-cols-3 gap-2 pt-1">
-            <div><label class="block text-xs text-slate-400">HP</label><input type="number" id="field_hp" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1" /></div>
-            <div><label class="block text-xs text-slate-400">Str</label><input type="number" id="field_str" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1" /></div>
-            <div><label class="block text-xs text-slate-400">Mag</label><input type="number" id="field_mag" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1" /></div>
-            <div><label class="block text-xs text-slate-400">Dex</label><input type="number" id="field_dex" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1" /></div>
-            <div><label class="block text-xs text-slate-400">Spd</label><input type="number" id="field_spd" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1" /></div>
-            <div><label class="block text-xs text-slate-400">Lck</label><input type="number" id="field_lck" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1" /></div>
-            <div><label class="block text-xs text-slate-400">Def</label><input type="number" id="field_def" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1" /></div>
-            <div><label class="block text-xs text-slate-400">Res</label><input type="number" id="field_res" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1" /></div>
-            <div><label class="block text-xs text-slate-400">Cha</label><input type="number" id="field_cha" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1" /></div>
+          <!-- Core Vitals Row: Lv, HP, Mov, Rating -->
+          <div class="grid grid-cols-4 gap-2 pt-1">
+            <div>
+              <label class="block text-[11px] text-amber-300/90 mb-1">Lv</label>
+              <input type="number" id="in_lv" min="1" max="99"
+                class="w-full bg-[#0a1418] border border-[#274550] focus:border-amber-400 focus:outline-none rounded-lg px-2 py-1.5 text-center font-semibold text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-emerald-300/90 mb-1">HP</label>
+              <input type="number" id="in_hp" min="1" max="150"
+                class="w-full bg-[#0a1418] border border-[#274550] focus:border-amber-400 focus:outline-none rounded-lg px-2 py-1.5 text-center font-semibold text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-sky-300/90 mb-1">Mov</label>
+              <input type="number" id="in_mov" min="1" max="20"
+                class="w-full bg-[#0a1418] border border-[#274550] focus:border-amber-400 focus:outline-none rounded-lg px-2 py-1.5 text-center font-semibold text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-amber-400 font-semibold mb-1">Rating</label>
+              <input type="number" id="in_rating" min="0" max="999"
+                class="w-full bg-[#132329] border border-amber-500/40 focus:border-amber-400 focus:outline-none rounded-lg px-2 py-1.5 text-center font-bold text-amber-300" />
+            </div>
           </div>
 
-          <button type="submit" class="w-full mt-2 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded transition">
-            Save to Local Cache
+          <!-- 8 Basic Stats (Matches exact 2x4 UI layout) -->
+          <div class="pt-1">
+            <div class="flex items-center justify-between mb-1.5">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Basic Stats (Sum = Rating)</span>
+            </div>
+            <div class="grid grid-cols-2 gap-x-4 gap-y-2 bg-[#0c181d] border border-[#1f3740] rounded-lg p-3">
+              <!-- Left Column: Str, Mag, Spd, Dex -->
+              <div class="space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <label class="text-xs font-medium text-slate-300 w-10">Str</label>
+                  <input type="number" id="in_str" data-stat="true" min="0" max="99"
+                    class="w-20 bg-[#081014] border border-[#274550] focus:border-amber-400 focus:outline-none rounded px-2 py-1 text-right font-semibold text-white" />
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <label class="text-xs font-medium text-slate-300 w-10">Mag</label>
+                  <input type="number" id="in_mag" data-stat="true" min="0" max="99"
+                    class="w-20 bg-[#081014] border border-[#274550] focus:border-amber-400 focus:outline-none rounded px-2 py-1 text-right font-semibold text-white" />
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <label class="text-xs font-medium text-slate-300 w-10">Spd</label>
+                  <input type="number" id="in_spd" data-stat="true" min="0" max="99"
+                    class="w-20 bg-[#081014] border border-[#274550] focus:border-amber-400 focus:outline-none rounded px-2 py-1 text-right font-semibold text-white" />
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <label class="text-xs font-medium text-slate-300 w-10">Dex</label>
+                  <input type="number" id="in_dex" data-stat="true" min="0" max="99"
+                    class="w-20 bg-[#081014] border border-[#274550] focus:border-amber-400 focus:outline-none rounded px-2 py-1 text-right font-semibold text-white" />
+                </div>
+              </div>
+
+              <!-- Right Column: Def, Res, Lck, Cha -->
+              <div class="space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <label class="text-xs font-medium text-slate-300 w-10">Def</label>
+                  <input type="number" id="in_def" data-stat="true" min="0" max="99"
+                    class="w-20 bg-[#081014] border border-[#274550] focus:border-amber-400 focus:outline-none rounded px-2 py-1 text-right font-semibold text-white" />
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <label class="text-xs font-medium text-slate-300 w-10">Res</label>
+                  <input type="number" id="in_res" data-stat="true" min="0" max="99"
+                    class="w-20 bg-[#081014] border border-[#274550] focus:border-amber-400 focus:outline-none rounded px-2 py-1 text-right font-semibold text-white" />
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <label class="text-xs font-medium text-slate-300 w-10">Lck</label>
+                  <input type="number" id="in_lck" data-stat="true" min="0" max="99"
+                    class="w-20 bg-[#081014] border border-[#274550] focus:border-amber-400 focus:outline-none rounded px-2 py-1 text-right font-semibold text-white" />
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <label class="text-xs font-medium text-slate-300 w-10">Cha</label>
+                  <input type="number" id="in_cha" data-stat="true" min="0" max="99"
+                    class="w-20 bg-[#081014] border border-[#274550] focus:border-amber-400 focus:outline-none rounded px-2 py-1 text-right font-semibold text-white" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <button type="submit" class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-lg text-sm transition shadow">
+            Save Unit to Local Cache
           </button>
         </form>
       </div>
 
-      <!-- Cached Units Table -->
-      <div class="bg-slate-800/60 border border-slate-700 rounded-lg p-4">
-        <h2 class="font-semibold text-slate-200 mb-2 text-sm">Cached Roster (<span id="cacheCount">0</span>)</h2>
-        <div id="cachedList" class="space-y-2 max-h-64 overflow-y-auto text-xs"></div>
+      <!-- Saved Roster Cache Panel -->
+      <div class="bg-[#102026] border border-[#243f49] rounded-xl p-4 flex-1 flex flex-col">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-serif-fe text-sm font-bold text-slate-200">
+            Cached Roster (<span id="rosterCount" class="text-amber-300">0</span>)
+          </h2>
+          <span class="text-[11px] text-slate-400 font-mono">localStorage</span>
+        </div>
+
+        <div id="rosterList" class="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+          <!-- Populated dynamically -->
+        </div>
       </div>
-    </div>
-  </div>
+
+    </section>
+  </main>
 
   <script>
     /**
-     * 1. ROI CONFIGURATION (Normalized 0.0 - 1.0 screen percentages)
-     * Calibrate these coordinates against a 16:9 Fortune's Weave unit status screenshot.
+     * 1. CALIBRATED NORMALIZED ROIs (0.0 to 1.0 relative to 16:9 frame)
+     * Measured directly against the Fire Emblem: Fortune's Weave View Status & Merge Causality UI.
      */
-    const ROI_MAP = {
-      name: { x: 0.08, y: 0.14, w: 0.18, h: 0.05, type: 'text', color: '#38bdf8' },
-      lv:   { x: 0.27, y: 0.14, w: 0.05, h: 0.05, type: 'num',  color: '#facc15' },
-      hp:   { x: 0.14, y: 0.24, w: 0.06, h: 0.04, type: 'num',  color: '#4ade80' },
-      str:  { x: 0.14, y: 0.31, w: 0.05, h: 0.04, type: 'num',  color: '#f87171' },
-      mag:  { x: 0.14, y: 0.36, w: 0.05, h: 0.04, type: 'num',  color: '#c084fc' },
-      dex:  { x: 0.14, y: 0.41, w: 0.05, h: 0.04, type: 'num',  color: '#fb923c' },
-      spd:  { x: 0.14, y: 0.46, w: 0.05, h: 0.04, type: 'num',  color: '#2dd4bf' },
-      lck:  { x: 0.25, y: 0.31, w: 0.05, h: 0.04, type: 'num',  color: '#facc15' },
-      def:  { x: 0.25, y: 0.36, w: 0.05, h: 0.04, type: 'num',  color: '#94a3b8' },
-      res:  { x: 0.25, y: 0.41, w: 0.05, h: 0.04, type: 'num',  color: '#818cf8' },
-      cha:  { x: 0.25, y: 0.46, w: 0.05, h: 0.04, type: 'num',  color: '#f472b6' }
+    const BASE_ROIS = {
+      name:   { x: 0.088, y: 0.142, w: 0.145, h: 0.042, kind: 'text', color: '#38bdf8', label: 'Name' },
+      lv:     { x: 0.118, y: 0.193, w: 0.042, h: 0.040, kind: 'num',  color: '#facc15', label: 'Lv' },
+      hp:     { x: 0.118, y: 0.240, w: 0.042, h: 0.040, kind: 'num',  color: '#4ade80', label: 'HP' },
+      mov:    { x: 0.118, y: 0.287, w: 0.042, h: 0.040, kind: 'num',  color: '#2dd4bf', label: 'Mov' },
+      // Class text sits between the left class sprite icon (~0.118) and right movement/weapon icon (~0.235)
+      class:  { x: 0.121, y: 0.373, w: 0.115, h: 0.036, kind: 'text', color: '#c084fc', label: 'Class' },
+
+      // Center-Left Basic Stats
+      str:    { x: 0.398, y: 0.193, w: 0.042, h: 0.040, kind: 'num',  color: '#f87171', label: 'Str' },
+      mag:    { x: 0.398, y: 0.240, w: 0.042, h: 0.040, kind: 'num',  color: '#e879f9', label: 'Mag' },
+      spd:    { x: 0.398, y: 0.287, w: 0.042, h: 0.040, kind: 'num',  color: '#34d399', label: 'Spd' },
+      dex:    { x: 0.398, y: 0.334, w: 0.042, h: 0.040, kind: 'num',  color: '#fb923c', label: 'Dex' },
+
+      // Center-Right Rating & Basic Stats
+      rating: { x: 0.531, y: 0.142, w: 0.056, h: 0.042, kind: 'num',  color: '#fbbf24', label: 'Rating' },
+      def:    { x: 0.535, y: 0.193, w: 0.042, h: 0.040, kind: 'num',  color: '#94a3b8', label: 'Def' },
+      res:    { x: 0.535, y: 0.240, w: 0.042, h: 0.040, kind: 'num',  color: '#818cf8', label: 'Res' },
+      lck:    { x: 0.535, y: 0.287, w: 0.042, h: 0.040, kind: 'num',  color: '#fde047', label: 'Lck' },
+      cha:    { x: 0.535, y: 0.334, w: 0.042, h: 0.040, kind: 'num',  color: '#f472b6', label: 'Cha' }
     };
 
-    const ROSTER_DICTIONARY = ['Cai', 'Leda', 'Dietrich', 'Eshmel', 'Anna', 'Theodora', 'Alois'];
-    const STORAGE_KEY = 'fe_fortunes_weave_units_v1';
+    // Known Fortune's Weave roster & class dictionaries for fuzzy typo snapping
+    const KNOWN_CHARACTERS = [
+      'Cai', 'Leda', 'Dietrich', 'Theodora', 'Esmeralda', 'Eshmel', 'Anna', 'Alois',
+      'Ignatz', 'Raphael', 'Marianne', 'Hilda', 'Lorenz', 'Lysithea', 'Claude', 'Byleth'
+    ];
 
-    let sourceImage = null;
+    const KNOWN_CLASSES = [
+      'Commoner', 'Noble', 'Gladiator', 'Hunter', 'Soldier', 'Ornius Rider', 'Diviner',
+      'Myrmidon', 'Brigand', 'Pugilist', 'Archer', 'Rogue', 'Armored Knight',
+      'Light Cavalry', 'Charioteer', 'Armored Ornius Rider', 'Wing Soldier', 'Shaman',
+      'Priest', 'Shido', 'Dancer', 'Warrior', 'Blacksmith', 'Sniper', 'Forest Knight',
+      'Ranger', 'Guardian', 'Dreadnought', 'Bardinger', 'Caladrius', 'Cataphract',
+      'Dragoon', 'Bishop', 'Ovate', 'Troubadour', 'Elephant Rider', 'Celestial Trooper',
+      'Valkyrie', 'Paladin', 'Wyvern Rider', 'Wyvern Lord', 'Falcon Knight', 'Gremory'
+    ];
+
+    const STORAGE_KEY = 'fe_fortunes_weave_roster_v1';
+
+    // DOM Elements
     const previewCanvas = document.getElementById('previewCanvas');
     const previewCtx = previewCanvas.getContext('2d');
-    const offscreenCanvas = document.createElement('canvas');
-    const offscreenCtx = offscreenCanvas.getContext('2d');
-
-    // --- 2. IMAGE INTAKE HANDLERS (File Input, Drag/Drop, Clipboard Paste) ---
+    const sourceCanvas = document.createElement('canvas');
+    const sourceCtx = sourceCanvas.getContext('2d');
     const dropzone = document.getElementById('dropzone');
     const fileInput = document.getElementById('fileInput');
+    const scanBtn = document.getElementById('scanBtn');
+    const cropStrip = document.getElementById('cropStrip');
 
+    let currentImg = null;
+    let isScanning = false;
+    let persistentWorker = null;
+
+    // --- 2. TOAST HELPER (Non-blocking UI feedback) ---
+    function showToast(message, tone = 'info') {
+      const colors = {
+        info: 'bg-[#163039] border-[#2d5a6b] text-slate-100',
+        success: 'bg-emerald-950/90 border-emerald-500/60 text-emerald-200',
+        warn: 'bg-amber-950/90 border-amber-500/60 text-amber-200',
+        error: 'bg-rose-950/90 border-rose-500/60 text-rose-200'
+      };
+      const el = document.createElement('div');
+      el.className = `px-3.5 py-2 rounded-lg border text-xs font-medium shadow-lg transition-opacity duration-300 ${colors[tone] || colors.info}`;
+      el.textContent = message;
+      document.getElementById('toastContainer').appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        setTimeout(() => el.remove(), 300);
+      }, 2800);
+    }
+
+    // --- 3. IMAGE INTAKE (Paste, Drag-and-Drop, File Picker) ---
     dropzone.addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', (e) => {
-      if (e.target.files[0]) loadImageFile(e.target.files[0]);
+      if (e.target.files?.[0]) handleImageFile(e.target.files[0]);
     });
 
     dropzone.addEventListener('dragover', (e) => {
       e.preventDefault();
-      dropzone.classList.add('border-amber-400');
+      dropzone.classList.add('border-amber-400', 'bg-[#152a32]');
     });
-    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('border-amber-400'));
+    dropzone.addEventListener('dragleave', () => {
+      dropzone.classList.remove('border-amber-400', 'bg-[#152a32]');
+    });
     dropzone.addEventListener('drop', (e) => {
       e.preventDefault();
-      dropzone.classList.remove('border-amber-400');
-      if (e.dataTransfer.files[0]) loadImageFile(e.dataTransfer.files[0]);
+      dropzone.classList.remove('border-amber-400', 'bg-[#152a32]');
+      if (e.dataTransfer.files?.[0]) handleImageFile(e.dataTransfer.files[0]);
     });
 
     window.addEventListener('paste', (e) => {
       const items = e.clipboardData?.items || [];
       for (const item of items) {
         if (item.type.startsWith('image/')) {
-          loadImageFile(item.getAsFile());
+          handleImageFile(item.getAsFile());
           break;
         }
       }
     });
 
-    function loadImageFile(file) {
+    function handleImageFile(file) {
       const reader = new FileReader();
-      reader.onload = (event) => {
+      reader.onload = (ev) => {
         const img = new Image();
         img.onload = () => {
-          sourceImage = img;
-          offscreenCanvas.width = img.width;
-          offscreenCanvas.height = img.height;
-          offscreenCtx.drawImage(img, 0, 0);
+          currentImg = img;
+          // Normalize source image onto an internal 1920x1080 canvas for consistent scaling
+          sourceCanvas.width = 1920;
+          sourceCanvas.height = 1080;
+          sourceCtx.imageSmoothingEnabled = true;
+          sourceCtx.imageSmoothingQuality = 'high';
+          sourceCtx.drawImage(img, 0, 0, 1920, 1080);
 
-          renderPreviewWithOverlay();
-          buildDebugCrops();
-          document.getElementById('runOcrBtn').disabled = false;
-          setStatus('Image Loaded', 'bg-sky-900 text-sky-200');
+          document.getElementById('emptyCanvasHint').classList.add('hidden');
+          document.getElementById('resolutionBadge').textContent = `${img.width}×${img.height} → 1080p`;
+          scanBtn.disabled = false;
+
+          renderOverlayCanvas();
+          renderDebugCropStrip();
+
+          if (document.getElementById('autoScanToggle').checked) {
+            runExtractionPipeline();
+          }
         };
-        img.src = event.target.result;
+        img.src = ev.target.result;
       };
       reader.readAsDataURL(file);
     }
 
-    // --- 3. ROI OVERLAY & PREPROCESSING ---
-    function renderPreviewWithOverlay() {
-      if (!sourceImage) return;
-      previewCanvas.width = sourceImage.width;
-      previewCanvas.height = sourceImage.height;
-      previewCtx.drawImage(sourceImage, 0, 0);
+    // --- 4. ROI GEOMETRY & PREPROCESSING ---
+    function getAdjustedRoi(roi) {
+      const dx = parseFloat(document.getElementById('offsetX').value) || 0;
+      const dy = parseFloat(document.getElementById('offsetY').value) || 0;
+      return {
+        ...roi,
+        x: Math.max(0, Math.min(1 - roi.w, roi.x + dx)),
+        y: Math.max(0, Math.min(1 - roi.h, roi.y + dy))
+      };
+    }
 
-      previewCtx.lineWidth = Math.max(2, Math.round(sourceImage.width / 450));
-      previewCtx.font = `bold ${Math.max(14, Math.round(sourceImage.width / 75))}px sans-serif`;
+    function renderOverlayCanvas() {
+      if (!currentImg) return;
+      previewCanvas.width = 1920;
+      previewCanvas.height = 1080;
+      previewCtx.drawImage(sourceCanvas, 0, 0);
 
-      for (const [key, roi] of Object.entries(ROI_MAP)) {
-        const rx = roi.x * sourceImage.width;
-        const ry = roi.y * sourceImage.height;
-        const rw = roi.w * sourceImage.width;
-        const rh = roi.h * sourceImage.height;
+      if (!document.getElementById('showBoxesToggle').checked) return;
+
+      previewCtx.lineWidth = 3;
+      previewCtx.font = 'bold 18px Inter, sans-serif';
+
+      for (const [key, baseRoi] of Object.entries(BASE_ROIS)) {
+        const roi = getAdjustedRoi(baseRoi);
+        const rx = Math.round(roi.x * 1920);
+        const ry = Math.round(roi.y * 1080);
+        const rw = Math.round(roi.w * 1920);
+        const rh = Math.round(roi.h * 1080);
 
         previewCtx.strokeStyle = roi.color;
         previewCtx.strokeRect(rx, ry, rw, rh);
 
+        // Subtle label pill above box
+        const tag = roi.label;
+        const textW = previewCtx.measureText(tag).width;
+        previewCtx.fillStyle = 'rgba(11, 20, 23, 0.85)';
+        previewCtx.fillRect(rx, ry - 20, textW + 8, 18);
         previewCtx.fillStyle = roi.color;
-        previewCtx.fillText(key.toUpperCase(), rx, ry - 4);
+        previewCtx.fillText(tag, rx + 4, ry - 6);
       }
     }
 
-    function extractPreprocessedPatch(roi) {
-      const scale = 2.5; // Upscaling improves Tesseract digit accuracy
-      const sx = Math.round(roi.x * sourceImage.width);
-      const sy = Math.round(roi.y * sourceImage.height);
-      const sw = Math.round(roi.w * sourceImage.width);
-      const sh = Math.round(roi.h * sourceImage.height);
+    function buildPreprocessedPatch(roi) {
+      const scale = 3.0; // 3x upscale makes serif digits & letters crisp for Tesseract
+      const pad = 12;    // White border padding helps Tesseract page segmentation
+      const sx = Math.round(roi.x * 1920);
+      const sy = Math.round(roi.y * 1080);
+      const sw = Math.round(roi.w * 1920);
+      const sh = Math.round(roi.h * 1080);
 
-      const patchCanvas = document.createElement('canvas');
-      patchCanvas.width = Math.round(sw * scale);
-      patchCanvas.height = Math.round(sh * scale);
-      const pCtx = patchCanvas.getContext('2d');
+      const outW = Math.round(sw * scale) + pad * 2;
+      const outH = Math.round(sh * scale) + pad * 2;
 
-      pCtx.imageSmoothingEnabled = true;
-      pCtx.drawImage(offscreenCanvas, sx, sy, sw, sh, 0, 0, patchCanvas.width, patchCanvas.height);
+      const patch = document.createElement('canvas');
+      patch.width = outW;
+      patch.height = outH;
+      const ctx = patch.getContext('2d');
 
-      if (document.getElementById('binarizeToggle').checked) {
-        const imgData = pCtx.getImageData(0, 0, patchCanvas.width, patchCanvas.height);
-        const d = imgData.data;
-        // Convert light UI text on dark background into black text on white background
-        for (let i = 0; i < d.length; i += 4) {
-          const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-          const val = lum > 145 ? 0 : 255; // Invert + threshold
-          d[i] = d[i + 1] = d[i + 2] = val;
-        }
-        pCtx.putImageData(imgData, 0, 0);
+      // Fill pure white border background
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, outW, outH);
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sourceCanvas, sx, sy, sw, sh, pad, pad, Math.round(sw * scale), Math.round(sh * scale));
+
+      // Convert light cream/white game font on dark teal UI into pure black on white
+      const cutoff = parseInt(document.getElementById('threshSlider').value, 10) || 148;
+      const imgData = ctx.getImageData(pad, pad, Math.round(sw * scale), Math.round(sh * scale));
+      const d = imgData.data;
+
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const bin = lum >= cutoff ? 0 : 255;
+        d[i] = d[i + 1] = d[i + 2] = bin;
+        d[i + 3] = 255;
       }
-      return patchCanvas;
+      ctx.putImageData(imgData, pad, pad);
+      return patch;
     }
 
-    function buildDebugCrops() {
-      const strip = document.getElementById('cropDebugStrip');
-      strip.innerHTML = '';
-      if (!sourceImage) return;
+    function renderDebugCropStrip() {
+      if (!currentImg) return;
+      cropStrip.innerHTML = '';
+      for (const [key, baseRoi] of Object.entries(BASE_ROIS)) {
+        const roi = getAdjustedRoi(baseRoi);
+        const patch = buildPreprocessedPatch(roi);
+        patch.className = 'h-9 w-auto rounded border border-[#2c4e5b] bg-white';
 
-      for (const [key, roi] of Object.entries(ROI_MAP)) {
-        const patch = extractPreprocessedPatch(roi);
-        patch.className = 'h-10 border border-slate-600 rounded bg-white';
-        const wrapper = document.createElement('div');
-        wrapper.className = 'flex flex-col items-center';
-        wrapper.innerHTML = `<span class="text-[10px] text-slate-400 mb-0.5">${key.toUpperCase()}</span>`;
-        wrapper.appendChild(patch);
-        strip.appendChild(wrapper);
+        const card = document.createElement('div');
+        card.className = 'flex flex-col items-center bg-[#0b161a] px-2 py-1 rounded border border-[#1d353e]';
+        card.innerHTML = `<span class="text-[10px] font-medium mb-1" style="color:${roi.color}">${roi.label}</span>`;
+        card.appendChild(patch);
+        cropStrip.appendChild(card);
       }
     }
 
-    document.getElementById('binarizeToggle').addEventListener('change', buildDebugCrops);
-
-    // --- 4. TESSERACT.JS OCR EXECUTION ---
-    document.getElementById('runOcrBtn').addEventListener('click', async () => {
-      if (!sourceImage) return;
-      const btn = document.getElementById('runOcrBtn');
-      btn.disabled = true;
-      setStatus('Initializing OCR...', 'bg-amber-900 text-amber-200');
-
-      const worker = await Tesseract.createWorker('eng');
-
-      try {
-        for (const [key, roi] of Object.entries(ROI_MAP)) {
-          setStatus(`Scanning ${key.toUpperCase()}...`, 'bg-amber-900 text-amber-200');
-          const patch = extractPreprocessedPatch(roi);
-
-          if (roi.type === 'num') {
-            await worker.setParameters({
-              tessedit_char_whitelist: '0123456789',
-              tessedit_pageseg_mode: Tesseract.PSM.SINGLE_WORD
-            });
-          } else {
-            await worker.setParameters({
-              tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz -',
-              tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE
-            });
-          }
-
-          const { data: { text } } = await worker.recognize(patch);
-          const cleaned = text.trim();
-
-          if (roi.type === 'num') {
-            const parsedNum = parseInt(cleaned.replace(/\D/g, ''), 10);
-            document.getElementById(`field_${key}`).value = Number.isNaN(parsedNum) ? '' : parsedNum;
-          } else {
-            document.getElementById(`field_${key}`).value = snapToRoster(cleaned);
-          }
-        }
-        setStatus('Scan Complete', 'bg-emerald-900 text-emerald-200');
-      } catch (err) {
-        console.error(err);
-        setStatus('OCR Error', 'bg-rose-900 text-rose-200');
-      } finally {
-        await worker.terminate();
-        btn.disabled = false;
-      }
+    // Calibration listeners
+    ['offsetX', 'offsetY', 'threshSlider'].forEach(id => {
+      document.getElementById(id).addEventListener('input', () => {
+        document.getElementById('offsetXVal').textContent = (parseFloat(document.getElementById('offsetX').value) * 100).toFixed(1);
+        document.getElementById('offsetYVal').textContent = (parseFloat(document.getElementById('offsetY').value) * 100).toFixed(1);
+        document.getElementById('threshVal').textContent = document.getElementById('threshSlider').value;
+        renderOverlayCanvas();
+        renderDebugCropStrip();
+      });
     });
 
-    // Simple Levenshtein fuzzy match to snap OCR name typos to known roster names
-    function snapToRoster(rawName) {
-      if (!rawName) return '';
-      let bestMatch = rawName;
+    document.getElementById('showBoxesToggle').addEventListener('change', renderOverlayCanvas);
+    document.getElementById('resetCalibBtn').addEventListener('click', () => {
+      document.getElementById('offsetX').value = 0;
+      document.getElementById('offsetY').value = 0;
+      document.getElementById('threshSlider').value = 148;
+      document.getElementById('offsetXVal').textContent = '0.0';
+      document.getElementById('offsetYVal').textContent = '0.0';
+      document.getElementById('threshVal').textContent = '148';
+      renderOverlayCanvas();
+      renderDebugCropStrip();
+    });
+
+    // --- 5. TESSERACT.JS OCR + DICTIONARY SNAPPING ---
+    async function getOcrWorker() {
+      if (!persistentWorker) {
+        persistentWorker = await Tesseract.createWorker('eng');
+      }
+      return persistentWorker;
+    }
+
+    async function runExtractionPipeline() {
+      if (!currentImg || isScanning) return;
+      isScanning = true;
+      scanBtn.disabled = true;
+      setOcrBadge('Loading OCR...', 'bg-amber-950 text-amber-300 border border-amber-600/40');
+
+      try {
+        const worker = await getOcrWorker();
+
+        // 1. Scan Numeric Fields First (single whitelist configuration)
+        await worker.setParameters({
+          tessedit_char_whitelist: '0123456789',
+          tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE
+        });
+
+        for (const [key, baseRoi] of Object.entries(BASE_ROIS)) {
+          if (baseRoi.kind !== 'num') continue;
+          setOcrBadge(`Reading ${baseRoi.label}...`, 'bg-amber-950 text-amber-300 border border-amber-600/40');
+          const patch = buildPreprocessedPatch(getAdjustedRoi(baseRoi));
+          const { data: { text } } = await worker.recognize(patch);
+          const digits = text.replace(/\D/g, '');
+          const parsed = digits ? parseInt(digits, 10) : '';
+          const inputEl = document.getElementById(`in_${key}`);
+          if (inputEl) inputEl.value = parsed;
+        }
+
+        // 2. Scan Text Fields (Name & Class)
+        await worker.setParameters({
+          tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz '-",
+          tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE
+        });
+
+        // Name
+        setOcrBadge('Reading Name...', 'bg-amber-950 text-amber-300 border border-amber-600/40');
+        const namePatch = buildPreprocessedPatch(getAdjustedRoi(BASE_ROIS.name));
+        const nameRes = await worker.recognize(namePatch);
+        const cleanName = cleanAlphaText(nameRes.data.text);
+        document.getElementById('in_name').value = snapToDictionary(cleanName, KNOWN_CHARACTERS, 3);
+
+        // Class (strip any 1-char stray artifact if flanking icon touches edge)
+        setOcrBadge('Reading Class...', 'bg-amber-950 text-amber-300 border border-amber-600/40');
+        const classPatch = buildPreprocessedPatch(getAdjustedRoi(BASE_ROIS.class));
+        const classRes = await worker.recognize(classPatch);
+        const cleanClass = cleanAlphaText(classRes.data.text).replace(/^[A-Za-z]\s+/, '').replace(/\s+[A-Za-z]$/, '');
+        document.getElementById('in_class').value = snapToDictionary(cleanClass, KNOWN_CLASSES, 4);
+
+        const isValid = validateRatingChecksum();
+        if (isValid) {
+          setOcrBadge('Verified ✓', 'bg-emerald-950 text-emerald-300 border border-emerald-500/40');
+          showToast('Stats extracted and verified against Rating!', 'success');
+        } else {
+          setOcrBadge('Check Stats ⚠', 'bg-amber-950 text-amber-300 border border-amber-500/40');
+          showToast('Scan complete — Rating checksum mismatch; verify highlighted numbers.', 'warn');
+        }
+      } catch (err) {
+        console.error(err);
+        setOcrBadge('OCR Failed', 'bg-rose-950 text-rose-300 border border-rose-500/40');
+        showToast('OCR encountered an error. Check console details.', 'error');
+      } finally {
+        isScanning = false;
+        scanBtn.disabled = false;
+      }
+    }
+
+    scanBtn.addEventListener('click', runExtractionPipeline);
+
+    function cleanAlphaText(str) {
+      return (str || '').replace(/[^a-zA-Z\s'-]/g, '').replace(/\s+/g, ' ').trim();
+    }
+
+    function snapToDictionary(raw, dict, maxDist = 3) {
+      if (!raw) return '';
+      let best = raw;
       let bestDist = Infinity;
-      for (const candidate of ROSTER_DICTIONARY) {
-        const dist = levenshtein(rawName.toLowerCase(), candidate.toLowerCase());
-        if (dist < bestDist && dist <= 3) {
+      for (const candidate of dict) {
+        const dist = levenshtein(raw.toLowerCase(), candidate.toLowerCase());
+        if (dist < bestDist) {
           bestDist = dist;
-          bestMatch = candidate;
+          best = candidate;
         }
       }
-      return bestMatch;
+      return bestDist <= maxDist ? best : raw;
     }
 
     function levenshtein(a, b) {
-      const m = Array.from({ length: a.length + 1 }, (_, i) => [i]);
-      for (let j = 1; j <= b.length; j++) m[0][j] = j;
+      const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+      for (let j = 1; j <= b.length; j++) dp[0][j] = j;
       for (let i = 1; i <= a.length; i++) {
         for (let j = 1; j <= b.length; j++) {
-          m[i][j] = a[i - 1] === b[j - 1]
-            ? m[i - 1][j - 1]
-            : Math.min(m[i - 1][j - 1] + 1, m[i][j - 1] + 1, m[i - 1][j] + 1);
+          dp[i][j] = a[i - 1] === b[j - 1]
+            ? dp[i - 1][j - 1]
+            : Math.min(dp[i - 1][j - 1] + 1, dp[i][j - 1] + 1, dp[i - 1][j] + 1);
         }
       }
-      return m[a.length][b.length];
+      return dp[a.length][b.length];
     }
 
-    // --- 5. LOCALSTORAGE CACHE MANAGEMENT ---
-    function getCache() {
+    // --- 6. RATING CHECKSUM VALIDATION (Str + Mag + Spd + Dex + Def + Res + Lck + Cha === Rating) ---
+    const STAT_KEYS = ['str', 'mag', 'spd', 'dex', 'def', 'res', 'lck', 'cha'];
+
+    function validateRatingChecksum() {
+      const rating = parseInt(document.getElementById('in_rating').value, 10) || 0;
+      const sum = STAT_KEYS.reduce((acc, k) => {
+        return acc + (parseInt(document.getElementById(`in_${k}`).value, 10) || 0);
+      }, 0);
+
+      const banner = document.getElementById('checksumBanner');
+      const icon = document.getElementById('checksumIcon');
+      const text = document.getElementById('checksumText');
+      const math = document.getElementById('checksumMath');
+
+      math.textContent = `Sum: ${sum} / Rating: ${rating}`;
+
+      if (rating > 0 && sum === rating) {
+        banner.className = 'mb-3 px-3 py-2 rounded-lg border border-emerald-500/50 bg-emerald-950/40 flex items-center justify-between text-xs';
+        icon.textContent = '✓';
+        icon.className = 'text-emerald-400 font-bold';
+        text.textContent = 'Valid: 8 Basic Stats equal Rating';
+        text.className = 'text-emerald-200 font-medium';
+        return true;
+      } else {
+        const diff = sum - rating;
+        const diffLabel = diff > 0 ? `+${diff}` : `${diff}`;
+        banner.className = 'mb-3 px-3 py-2 rounded-lg border border-amber-500/50 bg-amber-950/40 flex items-center justify-between text-xs';
+        icon.textContent = '⚠';
+        icon.className = 'text-amber-400 font-bold';
+        text.textContent = rating === 0
+          ? 'Enter or scan Rating to verify stats'
+          : `Mismatch (${diffLabel} vs Rating) — check digits`;
+        text.className = 'text-amber-200 font-medium';
+        return false;
+      }
+    }
+
+    // Re-validate live whenever user edits any stat or Rating
+    ['in_rating', ...STAT_KEYS.map(k => `in_${k}`)].forEach(id => {
+      document.getElementById(id).addEventListener('input', validateRatingChecksum);
+    });
+
+    function setOcrBadge(label, classes) {
+      const el = document.getElementById('ocrStatusBadge');
+      el.textContent = label;
+      el.className = `text-xs font-medium px-2.5 py-1 rounded-full ${classes}`;
+    }
+
+    // --- 7. LOCALSTORAGE ROSTER CACHE & JSON EXPORT ---
+    function readRosterCache() {
       try {
         return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {};
       } catch {
@@ -335,90 +711,200 @@
       }
     }
 
-    function renderCacheList() {
-      const cache = getCache();
-      const entries = Object.values(cache);
-      document.getElementById('cacheCount').textContent = entries.length;
-      const listEl = document.getElementById('cachedList');
+    function writeRosterCache(data) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      renderRosterList();
+    }
 
-      if (!entries.length) {
-        listEl.innerHTML = '<p class="text-slate-500 italic">No units saved yet.</p>';
+    document.getElementById('unitForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = document.getElementById('in_name').value.trim();
+      if (!name) {
+        showToast('Please enter a Character Name before saving.', 'warn');
+        document.getElementById('in_name').focus();
         return;
       }
 
-      listEl.innerHTML = entries.map(u => `
-        <div class="p-2 bg-slate-900 rounded border border-slate-700 flex justify-between items-center">
-          <div>
-            <div class="font-semibold text-amber-300">${u.name} <span class="text-slate-400 font-normal">Lv.${u.lv}</span></div>
-            <div class="text-[11px] text-slate-400">
-              HP:${u.stats.hp} Str:${u.stats.str} Mag:${u.stats.mag} Dex:${u.stats.dex} Spd:${u.stats.spd} Lck:${u.stats.lck} Def:${u.stats.def} Res:${u.stats.res} Cha:${u.stats.cha}
+      const unitClass = document.getElementById('in_class').value.trim() || 'Unknown';
+      const lv = parseInt(document.getElementById('in_lv').value, 10) || 1;
+      const hp = parseInt(document.getElementById('in_hp').value, 10) || 0;
+      const mov = parseInt(document.getElementById('in_mov').value, 10) || 0;
+      const rating = parseInt(document.getElementById('in_rating').value, 10) || 0;
+
+      const stats = {};
+      for (const k of STAT_KEYS) {
+        stats[k] = parseInt(document.getElementById(`in_${k}`).value, 10) || 0;
+      }
+
+      const statSum = Object.values(stats).reduce((a, b) => a + b, 0);
+
+      const cache = readRosterCache();
+      cache[name] = {
+        name,
+        class: unitClass,
+        lv,
+        hp,
+        mov,
+        rating,
+        ratingVerified: rating > 0 && statSum === rating,
+        stats,
+        updatedAt: new Date().toISOString()
+      };
+
+      writeRosterCache(cache);
+      showToast(`Saved ${name} (${unitClass}, Lv.${lv}) to localStorage.`, 'success');
+    });
+
+    function renderRosterList() {
+      const cache = readRosterCache();
+      const units = Object.values(cache).sort((a, b) => a.name.localeCompare(b.name));
+      document.getElementById('rosterCount').textContent = units.length;
+      const container = document.getElementById('rosterList');
+
+      if (!units.length) {
+        container.innerHTML = `
+          <div class="text-center py-6 px-3 border border-dashed border-[#213a44] rounded-lg text-xs text-slate-500">
+            No characters saved yet. Paste a screenshot above and click <span class="text-slate-300">Save Unit to Local Cache</span>.
+          </div>`;
+        return;
+      }
+
+      container.innerHTML = units.map(u => `
+        <div class="bg-[#0b161a] border border-[#203942] hover:border-[#325764] rounded-lg p-2.5 transition">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="font-serif-fe font-bold text-sm text-amber-300">${escapeHtml(u.name)}</span>
+                <span class="text-[11px] px-1.5 py-0.5 rounded bg-[#162b33] text-slate-300">${escapeHtml(u.class)}</span>
+                <span class="text-[11px] text-slate-400">Lv.${u.lv}</span>
+              </div>
+              <div class="text-[11px] text-slate-400 mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5">
+                <span class="text-emerald-300">HP ${u.hp}</span>
+                <span class="text-sky-300">Mov ${u.mov}</span>
+                <span class="${u.ratingVerified ? 'text-amber-300' : 'text-amber-500'}">
+                  Rating ${u.rating} ${u.ratingVerified ? '✓' : '⚠'}
+                </span>
+              </div>
+            </div>
+            <div class="flex items-center gap-1">
+              <button type="button" onclick="loadUnitToForm('${escapeAttr(u.name)}')" title="Load into editor"
+                class="px-2 py-1 text-[11px] bg-[#162d35] hover:bg-[#20404b] text-slate-200 rounded">
+                Edit
+              </button>
+              <button type="button" onclick="removeUnit('${escapeAttr(u.name)}')" title="Delete unit"
+                class="px-2 py-1 text-[11px] bg-rose-950/60 hover:bg-rose-900 text-rose-300 rounded">
+                ✕
+              </button>
             </div>
           </div>
-          <button onclick="deleteUnit('${u.name}')" class="text-rose-400 hover:text-rose-300 px-1.5">✕</button>
+
+          <div class="grid grid-cols-4 gap-1 mt-2 pt-2 border-t border-[#182c33] text-[11px] font-mono text-slate-300">
+            <div>Str:<span class="text-white font-semibold">${u.stats.str}</span></div>
+            <div>Mag:<span class="text-white font-semibold">${u.stats.mag}</span></div>
+            <div>Spd:<span class="text-white font-semibold">${u.stats.spd}</span></div>
+            <div>Dex:<span class="text-white font-semibold">${u.stats.dex}</span></div>
+            <div>Def:<span class="text-white font-semibold">${u.stats.def}</span></div>
+            <div>Res:<span class="text-white font-semibold">${u.stats.res}</span></div>
+            <div>Lck:<span class="text-white font-semibold">${u.stats.lck}</span></div>
+            <div>Cha:<span class="text-white font-semibold">${u.stats.cha}</span></div>
+          </div>
         </div>
       `).join('');
     }
 
-    document.getElementById('statForm').addEventListener('submit', (e) => {
-      e.preventDefault();
-      const name = document.getElementById('field_name').value.trim();
-      if (!name) return alert('Enter a character name before saving.');
-
-      const record = {
-        name,
-        lv: Number(document.getElementById('field_lv').value) || 1,
-        updatedAt: new Date().toISOString(),
-        stats: {
-          hp: Number(document.getElementById('field_hp').value) || 0,
-          str: Number(document.getElementById('field_str').value) || 0,
-          mag: Number(document.getElementById('field_mag').value) || 0,
-          dex: Number(document.getElementById('field_dex').value) || 0,
-          spd: Number(document.getElementById('field_spd').value) || 0,
-          lck: Number(document.getElementById('field_lck').value) || 0,
-          def: Number(document.getElementById('field_def').value) || 0,
-          res: Number(document.getElementById('field_res').value) || 0,
-          cha: Number(document.getElementById('field_cha').value) || 0
-        }
-      };
-
-      const cache = getCache();
-      cache[name] = record;
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(cache));
-      renderCacheList();
-      setStatus(`Saved ${name}`, 'bg-emerald-900 text-emerald-200');
-    });
-
-    window.deleteUnit = (name) => {
-      const cache = getCache();
-      delete cache[name];
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(cache));
-      renderCacheList();
+    window.loadUnitToForm = (name) => {
+      const u = readRosterCache()[name];
+      if (!u) return;
+      document.getElementById('in_name').value = u.name;
+      document.getElementById('in_class').value = u.class;
+      document.getElementById('in_lv').value = u.lv;
+      document.getElementById('in_hp').value = u.hp;
+      document.getElementById('in_mov').value = u.mov;
+      document.getElementById('in_rating').value = u.rating;
+      for (const k of STAT_KEYS) {
+        document.getElementById(`in_${k}`).value = u.stats[k];
+      }
+      validateRatingChecksum();
+      showToast(`Loaded ${u.name} into editor.`, 'info');
     };
 
+    window.removeUnit = (name) => {
+      const cache = readRosterCache();
+      delete cache[name];
+      writeRosterCache(cache);
+      showToast(`Removed ${name} from cache.`, 'info');
+    };
+
+    // Export JSON Download
     document.getElementById('exportJsonBtn').addEventListener('click', () => {
-      const blob = new Blob([JSON.stringify(getCache(), null, 2)], { type: 'application/json' });
+      const payload = {
+        game: "Fire Emblem: Fortune's Weave",
+        exportedAt: new Date().toISOString(),
+        storageKey: STORAGE_KEY,
+        units: readRosterCache()
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'fortunes_weave_stats.json';
+      a.download = `fortunes_weave_roster_${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
+      showToast('Exported roster JSON file.', 'success');
     });
 
-    document.getElementById('clearCacheBtn').addEventListener('click', () => {
-      if (confirm('Clear all cached unit stats?')) {
+    // Copy JSON to Clipboard (uses execCommand fallback for sandboxed iframes)
+    document.getElementById('copyJsonBtn').addEventListener('click', () => {
+      const jsonStr = JSON.stringify(readRosterCache(), null, 2);
+      const ta = document.createElement('textarea');
+      ta.value = jsonStr;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('Copied roster JSON to clipboard.', 'success');
+      } catch {
+        showToast('Unable to copy automatically — use Download JSON.', 'warn');
+      }
+      ta.remove();
+    });
+
+    // Two-click Clear Cache confirmation (avoids native confirm())
+    let clearArmed = false;
+    let clearTimer = null;
+    document.getElementById('clearCacheBtn').addEventListener('click', (e) => {
+      const btn = e.currentTarget;
+      if (!clearArmed) {
+        clearArmed = true;
+        btn.textContent = 'Click again to confirm';
+        btn.classList.add('bg-rose-700', 'text-white');
+        clearTimer = setTimeout(() => {
+          clearArmed = false;
+          btn.textContent = 'Clear Cache';
+          btn.classList.remove('bg-rose-700', 'text-white');
+        }, 3000);
+      } else {
+        clearTimeout(clearTimer);
+        clearArmed = false;
+        btn.textContent = 'Clear Cache';
+        btn.classList.remove('bg-rose-700', 'text-white');
         localStorage.removeItem(STORAGE_KEY);
-        renderCacheList();
+        renderRosterList();
+        showToast('Local roster cache cleared.', 'info');
       }
     });
 
-    function setStatus(text, classes) {
-      const badge = document.getElementById('statusBadge');
-      badge.textContent = text;
-      badge.className = `text-xs px-2 py-0.5 rounded ${classes}`;
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function escapeAttr(s) {
+      return String(s).replace(/'/g, "\\'");
     }
 
-    renderCacheList();
+    // Initialize UI
+    renderRosterList();
   </script>
 </body>
 </html>
