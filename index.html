@@ -112,10 +112,16 @@
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-[#1e353e] text-xs text-slate-300">
-          <label class="flex items-center gap-2 cursor-pointer select-none">
-            <input type="checkbox" id="autoWatchToggle" class="accent-amber-400 rounded" />
-            <span>Auto-detect character change &amp; scan</span>
-          </label>
+          <div class="flex flex-wrap items-center gap-4">
+            <label class="flex items-center gap-2 cursor-pointer select-none">
+              <input type="checkbox" id="autoWatchToggle" class="accent-amber-400 rounded" />
+              <span>Auto-detect character change &amp; scan</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer select-none" title="Automatically saves valid entries (Sum = Rating) if the character is not already in the cache">
+              <input type="checkbox" id="autoSaveToggle" checked class="accent-emerald-400 rounded" />
+              <span class="text-emerald-300/90">Auto-save verified (no overwrite)</span>
+            </label>
+          </div>
           <span class="text-[11px] text-slate-400">
             Tip: In OBS, right-click your Capture Card source → <span class="text-slate-200">Windowed Projector (Source)</span>
           </span>
@@ -371,41 +377,47 @@
      * Measured directly against the Fire Emblem: Fortune's Weave View Status & Merge Causality UI.
      */
     const BASE_ROIS = {
-      name:   { x: 0.088, y: 0.142, w: 0.145, h: 0.042, kind: 'text', color: '#38bdf8', label: 'Name' },
-      lv:     { x: 0.118, y: 0.193, w: 0.042, h: 0.040, kind: 'num',  color: '#facc15', label: 'Lv' },
-      hp:     { x: 0.118, y: 0.240, w: 0.042, h: 0.040, kind: 'num',  color: '#4ade80', label: 'HP' },
-      mov:    { x: 0.118, y: 0.287, w: 0.042, h: 0.040, kind: 'num',  color: '#2dd4bf', label: 'Mov' },
-      // Class text sits between the left class sprite icon (~0.118) and right movement/weapon icon (~0.235)
-      class:  { x: 0.121, y: 0.373, w: 0.115, h: 0.036, kind: 'text', color: '#c084fc', label: 'Class' },
+      name:   { x: 0.079, y: 0.167, w: 0.145, h: 0.042, kind: 'text', color: '#38bdf8', label: 'Name' },
+      lv:     { x: 0.109, y: 0.218, w: 0.042, h: 0.040, kind: 'num',  color: '#facc15', label: 'Lv' },
+      hp:     { x: 0.109, y: 0.265, w: 0.042, h: 0.040, kind: 'num',  color: '#4ade80', label: 'HP' },
+      mov:    { x: 0.109, y: 0.312, w: 0.042, h: 0.040, kind: 'num',  color: '#2dd4bf', label: 'Mov' },
+      // Class text sits between the left class sprite icon (~0.109) and right movement/weapon icon (~0.226)
+      class:  { x: 0.112, y: 0.398, w: 0.115, h: 0.036, kind: 'text', color: '#c084fc', label: 'Class' },
 
       // Center-Left Basic Stats
-      str:    { x: 0.398, y: 0.193, w: 0.042, h: 0.040, kind: 'num',  color: '#f87171', label: 'Str' },
-      mag:    { x: 0.398, y: 0.240, w: 0.042, h: 0.040, kind: 'num',  color: '#e879f9', label: 'Mag' },
-      spd:    { x: 0.398, y: 0.287, w: 0.042, h: 0.040, kind: 'num',  color: '#34d399', label: 'Spd' },
-      dex:    { x: 0.398, y: 0.334, w: 0.042, h: 0.040, kind: 'num',  color: '#fb923c', label: 'Dex' },
+      str:    { x: 0.389, y: 0.218, w: 0.042, h: 0.040, kind: 'num',  color: '#f87171', label: 'Str' },
+      mag:    { x: 0.389, y: 0.265, w: 0.042, h: 0.040, kind: 'num',  color: '#e879f9', label: 'Mag' },
+      spd:    { x: 0.389, y: 0.312, w: 0.042, h: 0.040, kind: 'num',  color: '#34d399', label: 'Spd' },
+      dex:    { x: 0.389, y: 0.359, w: 0.042, h: 0.040, kind: 'num',  color: '#fb923c', label: 'Dex' },
 
       // Center-Right Rating & Basic Stats
-      rating: { x: 0.531, y: 0.142, w: 0.056, h: 0.042, kind: 'num',  color: '#fbbf24', label: 'Rating' },
-      def:    { x: 0.535, y: 0.193, w: 0.042, h: 0.040, kind: 'num',  color: '#94a3b8', label: 'Def' },
-      res:    { x: 0.535, y: 0.240, w: 0.042, h: 0.040, kind: 'num',  color: '#818cf8', label: 'Res' },
-      lck:    { x: 0.535, y: 0.287, w: 0.042, h: 0.040, kind: 'num',  color: '#fde047', label: 'Lck' },
-      cha:    { x: 0.535, y: 0.334, w: 0.042, h: 0.040, kind: 'num',  color: '#f472b6', label: 'Cha' }
+      rating: { x: 0.522, y: 0.167, w: 0.056, h: 0.042, kind: 'num',  color: '#fbbf24', label: 'Rating' },
+      def:    { x: 0.526, y: 0.218, w: 0.042, h: 0.040, kind: 'num',  color: '#94a3b8', label: 'Def' },
+      res:    { x: 0.526, y: 0.265, w: 0.042, h: 0.040, kind: 'num',  color: '#818cf8', label: 'Res' },
+      lck:    { x: 0.526, y: 0.312, w: 0.042, h: 0.040, kind: 'num',  color: '#fde047', label: 'Lck' },
+      cha:    { x: 0.526, y: 0.359, w: 0.042, h: 0.040, kind: 'num',  color: '#f472b6', label: 'Cha' }
     };
 
     // Known Fortune's Weave roster & class dictionaries for fuzzy typo snapping
     const KNOWN_CHARACTERS = [
-      'Cai', 'Leda', 'Dietrich', 'Theodora', 'Esmeralda', 'Eshmel', 'Anna', 'Alois',
-      'Ignatz', 'Raphael', 'Marianne', 'Hilda', 'Lorenz', 'Lysithea', 'Claude', 'Byleth'
+      'Eshmel', 'Hong Hua', 'Troy', 'Cai', 'Dietrich', 'Theodora', 'Leda', 'Bertrand', 'Talimun', 'Orchel', 
+      'Anatolia', 'Tialla', 'Peter', 'Ultand', 'Fabio', 'Esmeralda', 'Mikaela', 'Bonaventure', 'Tobias', 
+      'Lilian', 'Lysander', 'Buccar', 'Sirocco', 'Mu', 'Olympia', 'Gaitz', 'Jester', 'Goliath', 'Dante', 
+      'Ursula', 'Simon', 'Ludia', 'Fianna', 'Diego', 'Loretta', 'Seteth', 'Ninae', 'Sha Lan', 'Nezha', 
+      'Dadao', 'Halvin', 'Guzran', 'Yang Jie', 'Sofia', 'Catania', 'Peppe', 'Io', 'Noctula', 'Nydine',
+      'Majide', 'Zarcone', 'Benditz', 'Jasmine', 'Alexandra', 'Inyoni', 'Nuzzuo', 'Kiroc', 'Aswan', 
+      'Centurio', 'Aurora', 'Anna', 'Creek', 'Nathan', 'Tahonia', 'Klapka', 'Smyrnos', 'Jurah'
     ];
 
     const KNOWN_CLASSES = [
-      'Commoner', 'Noble', 'Gladiator', 'Hunter', 'Soldier', 'Ornius Rider', 'Diviner',
-      'Myrmidon', 'Brigand', 'Pugilist', 'Archer', 'Rogue', 'Armored Knight',
-      'Light Cavalry', 'Charioteer', 'Armored Ornius Rider', 'Wing Soldier', 'Shaman',
-      'Priest', 'Shido', 'Dancer', 'Warrior', 'Blacksmith', 'Sniper', 'Forest Knight',
-      'Ranger', 'Guardian', 'Dreadnought', 'Bardinger', 'Caladrius', 'Cataphract',
-      'Dragoon', 'Bishop', 'Ovate', 'Troubadour', 'Elephant Rider', 'Celestial Trooper',
-      'Valkyrie', 'Paladin', 'Wyvern Rider', 'Wyvern Lord', 'Falcon Knight', 'Gremory'
+      'Commoner', 'Noble', 'Gladiator', 'Hunter', 'Soldier', 'Ornius Rider', 'Diviner', 'Myrmidon', 'Brigand',
+      'Pugilist', 'Archer', 'Rogue', 'Armored Knight', 'Light Cavalry', 'Charioteer', 'Armored Ornius Rider',
+      'Wing Soldier', 'Shaman', 'Priest', 'Shido', 'Dancer', 'Warrior', 'Blacksmith', 'Sniper', 'Forest Knight',
+      'Ranger', 'Guardian', 'Dreadnought', 'Bardinger', 'Cataphract', 'Elephant Rider', 'Caladrius', 'Dragoon', 
+      'Ovate', 'Bishop', 'Troubadour', 'Swordmaster', 'High Savant', 'Battlemaster', 'War Monk', 'Bow Adept',
+      'Bow Knight', 'Shadow Seeker', 'Sentinel', 'Castle Knight', 'Orichaldia', 'Great Knight', 'Celestial Trooper',
+      'Bau Lord', 'Druid', 'Wiseman', 'Valkyrium', 'The Blade', 'The Apsara', 'The Eternal', 'The Godhand', 
+      'The Calamity', 'The Trident', 'The Cavalier', 'The Avatar'
     ];
 
     const STORAGE_KEY = 'fe_fortunes_weave_roster_v1';
@@ -436,6 +448,7 @@
     const captureFrameBtn = document.getElementById('captureFrameBtn');
     const stopCaptureBtn = document.getElementById('stopCaptureBtn');
     const autoWatchToggle = document.getElementById('autoWatchToggle');
+    const autoSaveToggle = document.getElementById('autoSaveToggle');
     const liveIndicator = document.getElementById('liveIndicator');
     const liveStatusText = document.getElementById('liveStatusText');
 
@@ -609,12 +622,35 @@
 
     function computeFrameSignature() {
       const vp = activeViewport;
-      const sx = vp.x * 1920;
-      const sy = (vp.y + 0.12 * vp.h) * 1080;
-      const sw = 0.60 * vp.w * 1920;
-      const sh = 0.30 * vp.h * 1080;
+      // Focus tightly on the Character Name & Portrait area so switching units on the same menu triggers a diff
+      const sx = (vp.x + 0.07 * vp.w) * 1920;
+      const sy = (vp.y + 0.15 * vp.h) * 1080;
+      const sw = 0.28 * vp.w * 1920;
+      const sh = 0.28 * vp.h * 1080;
       diffCtx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, 64, 36);
       return diffCtx.getImageData(0, 0, 64, 36).data;
+    }
+
+    function signatureDiff(a, b) {
+      let total = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        total += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+      }
+      return total / ((a.length / 4) * 3);
+    }
+
+    function startAutoWatch() {
+      if (watchInterval) clearInterval(watchInterval);
+      watchInterval = setInterval(() => {
+        if (!mediaStream || !autoWatchToggle.checked || isScanning || captureVideo.readyState < 2) return;
+        const sig = computeFrameSignature();
+        // Lowered threshold (6.5) detects flipping from one character to the next on the same menu
+        if (lastFrameSignature && signatureDiff(lastFrameSignature, sig) > 6.5) {
+          renderDebugCropStrip();
+          runExtractionPipeline();
+        }
+        lastFrameSignature = sig;
+      }, 1000);
     }
 
     function signatureDiff(a, b) {
@@ -966,7 +1002,16 @@
         const isValid = validateRatingChecksum();
         if (isValid) {
           setOcrBadge('Verified ✓', 'bg-emerald-950 text-emerald-300 border border-emerald-500/40');
-          showToast('Stats extracted and verified against Rating!', 'success');
+          if (autoSaveToggle.checked) {
+            const savedResult = autoSaveCurrentUnit();
+            if (savedResult === 'saved') {
+              showToast(`Auto-saved ${document.getElementById('in_name').value.trim()} to cache!`, 'success');
+            } else if (savedResult === 'exists') {
+              showToast(`${document.getElementById('in_name').value.trim()} already in cache — skipped overwrite.`, 'info');
+            }
+          } else {
+            showToast('Stats extracted and verified against Rating!', 'success');
+          }
         } else {
           setOcrBadge('Check Stats ⚠', 'bg-amber-950 text-amber-300 border border-amber-500/40');
           showToast('Scan complete — Rating checksum mismatch; verify highlighted numbers.', 'warn');
@@ -1074,6 +1119,38 @@
     function writeRosterCache(data) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
       renderRosterList();
+    }
+
+    function autoSaveCurrentUnit() {
+      const name = document.getElementById('in_name').value.trim();
+      if (!name) return 'no-name';
+
+      const cache = readRosterCache();
+      // Check case-insensitively to prevent duplicates or overwriting existing character data
+      const alreadyExists = Object.keys(cache).some(k => k.toLowerCase() === name.toLowerCase());
+      if (alreadyExists) return 'exists';
+
+      const stats = {};
+      for (const k of STAT_KEYS) {
+        stats[k] = parseInt(document.getElementById(`in_${k}`).value, 10) || 0;
+      }
+      const rating = parseInt(document.getElementById('in_rating').value, 10) || 0;
+      const statSum = Object.values(stats).reduce((a, b) => a + b, 0);
+      if (rating <= 0 || statSum !== rating) return 'invalid';
+
+      cache[name] = {
+        name,
+        class: document.getElementById('in_class').value.trim() || 'Unknown',
+        lv: parseInt(document.getElementById('in_lv').value, 10) || 1,
+        hp: parseInt(document.getElementById('in_hp').value, 10) || 0,
+        mov: parseInt(document.getElementById('in_mov').value, 10) || 0,
+        rating,
+        ratingVerified: true,
+        stats,
+        updatedAt: new Date().toISOString()
+      };
+      writeRosterCache(cache);
+      return 'saved';
     }
 
     document.getElementById('unitForm').addEventListener('submit', (e) => {
