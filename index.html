@@ -81,6 +81,47 @@
         <input type="file" id="fileInput" accept="image/*" class="hidden" />
       </div>
 
+      <!-- Live Screen Share / OBS Capture Card Controls -->
+      <div class="bg-[#102026] border border-[#243f49] rounded-xl p-3 sm:p-4 flex flex-col gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span id="liveIndicator" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span>
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-200">
+              Live Screen Capture (OBS / Capture Card)
+            </span>
+            <span id="liveStatusText" class="text-[11px] text-slate-400">Disconnected</span>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="startCaptureBtn" type="button"
+              class="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold rounded-lg transition shadow">
+              Start Screen Share
+            </button>
+            <button id="captureFrameBtn" type="button" disabled
+              class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-semibold rounded-lg transition">
+              Capture Frame Now
+            </button>
+            <button id="stopCaptureBtn" type="button" disabled
+              class="px-3 py-1.5 bg-rose-950/70 hover:bg-rose-900 disabled:opacity-40 disabled:pointer-events-none border border-rose-700/60 text-rose-200 text-xs font-semibold rounded-lg transition">
+              Stop
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-[#1e353e] text-xs text-slate-300">
+          <label class="flex items-center gap-2 cursor-pointer select-none">
+            <input type="checkbox" id="autoWatchToggle" class="accent-amber-400 rounded" />
+            <span>Auto-detect character change &amp; scan</span>
+          </label>
+          <span class="text-[11px] text-slate-400">
+            Tip: In OBS, right-click your Capture Card source → <span class="text-slate-200">Windowed Projector (Source)</span>
+          </span>
+        </div>
+
+        <!-- Hidden video element that receives the getDisplayMedia stream -->
+        <video id="captureVideo" autoplay playsinline muted class="hidden"></video>
+      </div>
+
       <!-- Canvas Preview Card -->
       <div class="bg-[#102026] border border-[#243f49] rounded-xl p-3 sm:p-4 flex flex-col gap-3 shadow-lg">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -353,6 +394,24 @@
     let isScanning = false;
     let persistentWorker = null;
 
+    // Live capture state
+    const captureVideo = document.getElementById('captureVideo');
+    const startCaptureBtn = document.getElementById('startCaptureBtn');
+    const captureFrameBtn = document.getElementById('captureFrameBtn');
+    const stopCaptureBtn = document.getElementById('stopCaptureBtn');
+    const autoWatchToggle = document.getElementById('autoWatchToggle');
+    const liveIndicator = document.getElementById('liveIndicator');
+    const liveStatusText = document.getElementById('liveStatusText');
+
+    let mediaStream = null;
+    let livePreviewRaf = null;
+    let watchInterval = null;
+    let lastFrameSignature = null;
+    const diffCanvas = document.createElement('canvas');
+    diffCanvas.width = 64;
+    diffCanvas.height = 36;
+    const diffCtx = diffCanvas.getContext('2d', { willReadFrequently: true });
+
     // --- 2. TOAST HELPER (Non-blocking UI feedback) ---
     function showToast(message, tone = 'info') {
       const colors = {
@@ -428,6 +487,157 @@
       };
       reader.readAsDataURL(file);
     }
+
+    // --- 3B. LIVE SCREEN CAPTURE (OBS / CAPTURE CARD) ---
+    async function startScreenCapture() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        showToast('Screen capture API is not supported in this browser.', 'error');
+        return;
+      }
+
+      try {
+        mediaStream = await navigator.mediaDevices.getDisplayMedia({
+          video: {
+            cursor: 'never',
+            width: { ideal: 1920 },
+            height: { ideal: 1080 }
+          },
+          audio: false
+        });
+
+        captureVideo.srcObject = mediaStream;
+        await captureVideo.play();
+
+        // Automatically stop cleanly if the user clicks "Stop sharing" in browser chrome
+        const [videoTrack] = mediaStream.getVideoTracks();
+        if (videoTrack) {
+          videoTrack.addEventListener('ended', stopScreenCapture);
+        }
+
+        currentImg = captureVideo;
+        document.getElementById('emptyCanvasHint').classList.add('hidden');
+        document.getElementById('resolutionBadge').textContent =
+          `LIVE ${captureVideo.videoWidth || 1920}×${captureVideo.videoHeight || 1080}`;
+
+        startCaptureBtn.disabled = true;
+        captureFrameBtn.disabled = false;
+        stopCaptureBtn.disabled = false;
+        scanBtn.disabled = false;
+        liveIndicator.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse';
+        liveStatusText.textContent = 'Streaming';
+
+        showToast('Screen share connected. Select "Capture Frame Now" or enable auto-detect.', 'success');
+
+        lastFrameSignature = null;
+        startLivePreviewLoop();
+        startAutoWatchLoop();
+      } catch (err) {
+        if (err && err.name !== 'NotAllowedError') {
+          console.error(err);
+          showToast('Could not start screen share.', 'error');
+        }
+      }
+    }
+
+    function stopScreenCapture() {
+      if (livePreviewRaf) {
+        cancelAnimationFrame(livePreviewRaf);
+        livePreviewRaf = null;
+      }
+      if (watchInterval) {
+        clearInterval(watchInterval);
+        watchInterval = null;
+      }
+      if (mediaStream) {
+        mediaStream.getTracks().forEach(t => t.stop());
+        mediaStream = null;
+      }
+      captureVideo.srcObject = null;
+
+      startCaptureBtn.disabled = false;
+      captureFrameBtn.disabled = true;
+      stopCaptureBtn.disabled = true;
+      liveIndicator.className = 'w-2.5 h-2.5 rounded-full bg-slate-600';
+      liveStatusText.textContent = 'Disconnected';
+    }
+
+    function startLivePreviewLoop() {
+      const renderTick = () => {
+        if (!mediaStream || captureVideo.readyState < 2) {
+          livePreviewRaf = requestAnimationFrame(renderTick);
+          return;
+        }
+        sourceCanvas.width = 1920;
+        sourceCanvas.height = 1080;
+        sourceCtx.drawImage(captureVideo, 0, 0, 1920, 1080);
+        renderOverlayCanvas();
+        livePreviewRaf = requestAnimationFrame(renderTick);
+      };
+      livePreviewRaf = requestAnimationFrame(renderTick);
+    }
+
+    function captureCurrentVideoFrame(triggerScan = true) {
+      if (!mediaStream || captureVideo.readyState < 2) return;
+      sourceCanvas.width = 1920;
+      sourceCanvas.height = 1080;
+      sourceCtx.imageSmoothingEnabled = true;
+      sourceCtx.imageSmoothingQuality = 'high';
+      sourceCtx.drawImage(captureVideo, 0, 0, 1920, 1080);
+
+      renderOverlayCanvas();
+      renderDebugCropStrip();
+      lastFrameSignature = computeNameRegionSignature();
+
+      if (triggerScan) {
+        runExtractionPipeline();
+      }
+    }
+
+    // Samples a tiny downscaled signature of the upper unit panel to detect screen/character changes
+    function computeNameRegionSignature() {
+      diffCtx.drawImage(
+        sourceCanvas,
+        Math.round(0.06 * 1920),
+        Math.round(0.12 * 1080),
+        Math.round(0.55 * 1920),
+        Math.round(0.28 * 1080),
+        0, 0, diffCanvas.width, diffCanvas.height
+      );
+      return diffCtx.getImageData(0, 0, diffCanvas.width, diffCanvas.height).data;
+    }
+
+    function startAutoWatchLoop() {
+      if (watchInterval) clearInterval(watchInterval);
+      watchInterval = setInterval(() => {
+        if (!mediaStream || !autoWatchToggle.checked || isScanning || captureVideo.readyState < 2) return;
+
+        const nextSig = computeNameRegionSignature();
+        if (!lastFrameSignature) {
+          lastFrameSignature = nextSig;
+          return;
+        }
+
+        // Compute mean absolute pixel difference across the unit panel
+        let diffSum = 0;
+        for (let i = 0; i < nextSig.length; i += 4) {
+          diffSum += Math.abs(nextSig[i] - lastFrameSignature[i]);
+          diffSum += Math.abs(nextSig[i + 1] - lastFrameSignature[i + 1]);
+          diffSum += Math.abs(nextSig[i + 2] - lastFrameSignature[i + 2]);
+        }
+        const meanDiff = diffSum / ((nextSig.length / 4) * 3);
+
+        // Trigger OCR only when the panel changes noticeably (e.g., switching to another unit)
+        if (meanDiff > 18) {
+          lastFrameSignature = nextSig;
+          renderDebugCropStrip();
+          runExtractionPipeline();
+        }
+      }, 1500);
+    }
+
+    startCaptureBtn.addEventListener('click', startScreenCapture);
+    captureFrameBtn.addEventListener('click', () => captureCurrentVideoFrame(true));
+    stopCaptureBtn.addEventListener('click', stopScreenCapture);
 
     // --- 4. ROI GEOMETRY & PREPROCESSING ---
     function getAdjustedRoi(roi) {
