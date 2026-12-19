@@ -19,6 +19,9 @@
     .font-serif-fe {
       font-family: 'Cinzel', serif;
     }
+    .cursor-crosshair {
+      cursor: crosshair !important;
+    }
     /* Custom scrollbar for roster list */
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: #0f1d22; }
@@ -124,6 +127,33 @@
 
       <!-- Canvas Preview Card -->
       <div class="bg-[#102026] border border-[#243f49] rounded-xl p-3 sm:p-4 flex flex-col gap-3 shadow-lg">
+        <!-- Viewport Calibration Toolbar -->
+        <div class="bg-[#0c181d] border border-[#1e353e] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-semibold text-amber-300 uppercase tracking-wider text-[11px]">Viewport:</span>
+            <span id="viewportBadge" class="px-2 py-0.5 rounded bg-[#152830] border border-[#274550] text-slate-300 font-mono text-[11px]">
+              Full Frame (0,0 → 1,1)
+            </span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="autoDetectVpBtn" type="button" class="px-2.5 py-1 bg-sky-700 hover:bg-sky-600 text-white rounded font-medium transition">
+              Auto-Detect Bars
+            </button>
+            <button id="manualVpBtn" type="button" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded font-semibold transition">
+              2-Click Set Viewport
+            </button>
+            <button id="resetVpBtn" type="button" class="px-2.5 py-1 bg-[#182f37] hover:bg-[#22414c] text-slate-200 rounded border border-[#2c515e] transition">
+              Reset
+            </button>
+          </div>
+        </div>
+
+        <!-- Instruction Banner for 2-Click Manual Calibration -->
+        <div id="vpGuideBanner" class="hidden bg-amber-950/70 border border-amber-500/70 text-amber-200 text-xs px-3 py-2 rounded-lg flex items-center justify-between">
+          <span id="vpGuideText">Step 1/2: Click the <strong>TOP-LEFT</strong> corner of the active game screen.</span>
+          <button id="cancelVpBtn" type="button" class="underline hover:text-white ml-4">Cancel</button>
+        </div>
+
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <span class="text-xs font-semibold uppercase tracking-wider text-amber-300/90">ROI Calibration Overlay</span>
@@ -379,6 +409,12 @@
     ];
 
     const STORAGE_KEY = 'fe_fortunes_weave_roster_v1';
+    const VP_STORAGE_KEY = 'fe_fortunes_weave_viewport_v1';
+
+    // Active Viewport (normalized coordinates inside the raw source frame)
+    let activeViewport = loadSavedViewport() || { x: 0, y: 0, w: 1, h: 1 };
+    let vpClickStep = 0; // 0 = idle, 1 = awaiting top-left, 2 = awaiting bottom-right
+    let vpFirstPoint = null;
 
     // DOM Elements
     const previewCanvas = document.getElementById('previewCanvas');
@@ -497,45 +533,43 @@
 
       try {
         mediaStream = await navigator.mediaDevices.getDisplayMedia({
-          video: {
-            cursor: 'never',
-            width: { ideal: 1920 },
-            height: { ideal: 1080 }
-          },
+          video: { cursor: 'never', width: { ideal: 1920 }, height: { ideal: 1080 } },
           audio: false
         });
 
         captureVideo.srcObject = mediaStream;
         await captureVideo.play();
 
-        // Automatically stop cleanly if the user clicks "Stop sharing" in browser chrome
-        const [videoTrack] = mediaStream.getVideoTracks();
-        if (videoTrack) {
-          videoTrack.addEventListener('ended', stopScreenCapture);
-        }
-
-        currentImg = captureVideo;
-        document.getElementById('emptyCanvasHint').classList.add('hidden');
-        document.getElementById('resolutionBadge').textContent =
-          `LIVE ${captureVideo.videoWidth || 1920}×${captureVideo.videoHeight || 1080}`;
-
         startCaptureBtn.disabled = true;
         captureFrameBtn.disabled = false;
         stopCaptureBtn.disabled = false;
-        scanBtn.disabled = false;
         liveIndicator.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse';
-        liveStatusText.textContent = 'Streaming';
+        liveStatusText.textContent = 'Live';
+        document.getElementById('emptyCanvasHint').classList.add('hidden');
 
-        showToast('Screen share connected. Select "Capture Frame Now" or enable auto-detect.', 'success');
+        mediaStream.getVideoTracks()[0].addEventListener('ended', stopScreenCapture);
 
-        lastFrameSignature = null;
-        startLivePreviewLoop();
-        startAutoWatchLoop();
+        const loop = () => {
+          if (!mediaStream) return;
+          if (captureVideo.readyState >= 2) {
+            currentImg = captureVideo;
+            sourceCanvas.width = 1920;
+            sourceCanvas.height = 1080;
+            sourceCtx.drawImage(captureVideo, 0, 0, 1920, 1080);
+            document.getElementById('resolutionBadge').textContent =
+              `LIVE ${captureVideo.videoWidth}×${captureVideo.videoHeight}`;
+            scanBtn.disabled = false;
+            renderOverlayCanvas();
+          }
+          livePreviewRaf = requestAnimationFrame(loop);
+        };
+        livePreviewRaf = requestAnimationFrame(loop);
+
+        startAutoWatch();
+        showToast('Live screen share connected.', 'success');
       } catch (err) {
-        if (err && err.name !== 'NotAllowedError') {
-          console.error(err);
-          showToast('Could not start screen share.', 'error');
-        }
+        console.warn('Screen share cancelled or failed:', err);
+        showToast('Screen share cancelled.', 'info');
       }
     }
 
@@ -553,6 +587,7 @@
         mediaStream = null;
       }
       captureVideo.srcObject = null;
+      lastFrameSignature = null;
 
       startCaptureBtn.disabled = false;
       captureFrameBtn.disabled = true;
@@ -561,92 +596,190 @@
       liveStatusText.textContent = 'Disconnected';
     }
 
-    function startLivePreviewLoop() {
-      const renderTick = () => {
-        if (!mediaStream || captureVideo.readyState < 2) {
-          livePreviewRaf = requestAnimationFrame(renderTick);
-          return;
-        }
-        sourceCanvas.width = 1920;
-        sourceCanvas.height = 1080;
-        sourceCtx.drawImage(captureVideo, 0, 0, 1920, 1080);
-        renderOverlayCanvas();
-        livePreviewRaf = requestAnimationFrame(renderTick);
-      };
-      livePreviewRaf = requestAnimationFrame(renderTick);
-    }
-
-    function captureCurrentVideoFrame(triggerScan = true) {
+    function captureCurrentFrame() {
       if (!mediaStream || captureVideo.readyState < 2) return;
+      currentImg = captureVideo;
       sourceCanvas.width = 1920;
       sourceCanvas.height = 1080;
-      sourceCtx.imageSmoothingEnabled = true;
-      sourceCtx.imageSmoothingQuality = 'high';
       sourceCtx.drawImage(captureVideo, 0, 0, 1920, 1080);
-
       renderOverlayCanvas();
       renderDebugCropStrip();
-      lastFrameSignature = computeNameRegionSignature();
+      runExtractionPipeline();
+    }
 
-      if (triggerScan) {
-        runExtractionPipeline();
+    function computeFrameSignature() {
+      const vp = activeViewport;
+      const sx = vp.x * 1920;
+      const sy = (vp.y + 0.12 * vp.h) * 1080;
+      const sw = 0.60 * vp.w * 1920;
+      const sh = 0.30 * vp.h * 1080;
+      diffCtx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, 64, 36);
+      return diffCtx.getImageData(0, 0, 64, 36).data;
+    }
+
+    function signatureDiff(a, b) {
+      let total = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        total += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
       }
+      return total / ((a.length / 4) * 3);
     }
 
-    // Samples a tiny downscaled signature of the upper unit panel to detect screen/character changes
-    function computeNameRegionSignature() {
-      diffCtx.drawImage(
-        sourceCanvas,
-        Math.round(0.06 * 1920),
-        Math.round(0.12 * 1080),
-        Math.round(0.55 * 1920),
-        Math.round(0.28 * 1080),
-        0, 0, diffCanvas.width, diffCanvas.height
-      );
-      return diffCtx.getImageData(0, 0, diffCanvas.width, diffCanvas.height).data;
-    }
-
-    function startAutoWatchLoop() {
+    function startAutoWatch() {
       if (watchInterval) clearInterval(watchInterval);
       watchInterval = setInterval(() => {
         if (!mediaStream || !autoWatchToggle.checked || isScanning || captureVideo.readyState < 2) return;
-
-        const nextSig = computeNameRegionSignature();
-        if (!lastFrameSignature) {
-          lastFrameSignature = nextSig;
-          return;
-        }
-
-        // Compute mean absolute pixel difference across the unit panel
-        let diffSum = 0;
-        for (let i = 0; i < nextSig.length; i += 4) {
-          diffSum += Math.abs(nextSig[i] - lastFrameSignature[i]);
-          diffSum += Math.abs(nextSig[i + 1] - lastFrameSignature[i + 1]);
-          diffSum += Math.abs(nextSig[i + 2] - lastFrameSignature[i + 2]);
-        }
-        const meanDiff = diffSum / ((nextSig.length / 4) * 3);
-
-        // Trigger OCR only when the panel changes noticeably (e.g., switching to another unit)
-        if (meanDiff > 18) {
-          lastFrameSignature = nextSig;
+        const sig = computeFrameSignature();
+        if (lastFrameSignature && signatureDiff(lastFrameSignature, sig) > 18) {
           renderDebugCropStrip();
           runExtractionPipeline();
         }
+        lastFrameSignature = sig;
       }, 1500);
     }
 
     startCaptureBtn.addEventListener('click', startScreenCapture);
-    captureFrameBtn.addEventListener('click', () => captureCurrentVideoFrame(true));
     stopCaptureBtn.addEventListener('click', stopScreenCapture);
+    captureFrameBtn.addEventListener('click', captureCurrentFrame);
 
-    // --- 4. ROI GEOMETRY & PREPROCESSING ---
+    // --- 4. ROI GEOMETRY, VIEWPORT CALIBRATION & PREPROCESSING ---
+    function loadSavedViewport() {
+      try {
+        const vp = JSON.parse(localStorage.getItem(VP_STORAGE_KEY));
+        if (vp && vp.w > 0.2 && vp.h > 0.2) return vp;
+      } catch {}
+      return null;
+    }
+
+    function saveViewport(vp) {
+      activeViewport = vp;
+      localStorage.setItem(VP_STORAGE_KEY, JSON.stringify(vp));
+      updateViewportBadge();
+      renderOverlayCanvas();
+      if (currentImg) renderDebugCropStrip();
+    }
+
+    function updateViewportBadge() {
+      const badge = document.getElementById('viewportBadge');
+      const { x, y, w, h } = activeViewport;
+      const isFull = x < 0.005 && y < 0.005 && w > 0.99 && h > 0.99;
+      badge.textContent = isFull
+        ? 'Full Frame (0,0 → 1,1)'
+        : `Custom (${x.toFixed(3)}, ${y.toFixed(3)} → ${(x + w).toFixed(3)}, ${(y + h).toFixed(3)})`;
+    }
+
+    function detectActiveViewport(canvas, threshold = 15) {
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const { width: w, height: h } = canvas;
+      if (w === 0 || h === 0) return { x: 0, y: 0, w: 1, h: 1 };
+      const data = ctx.getImageData(0, 0, w, h).data;
+
+      const isRowActive = (y) => {
+        let sum = 0, count = 0;
+        const step = Math.max(1, Math.floor(w / 120));
+        for (let x = 0; x < w; x += step) {
+          const i = (y * w + x) * 4;
+          sum += (data[i] + data[i + 1] + data[i + 2]) / 3;
+          count++;
+        }
+        return (sum / count) > threshold;
+      };
+
+      const isColActive = (x, yStart, yEnd) => {
+        let sum = 0, count = 0;
+        const step = Math.max(1, Math.floor((yEnd - yStart) / 90));
+        for (let y = yStart; y < yEnd; y += step) {
+          const i = (y * w + x) * 4;
+          sum += (data[i] + data[i + 1] + data[i + 2]) / 3;
+          count++;
+        }
+        return (sum / count) > threshold;
+      };
+
+      let top = 0, bottom = h - 1, left = 0, right = w - 1;
+      while (top < h / 2 && !isRowActive(top)) top++;
+      while (bottom > h / 2 && !isRowActive(bottom)) bottom--;
+      while (left < w / 2 && !isColActive(left, top, bottom)) left++;
+      while (right > w / 2 && !isColActive(right, top, bottom)) right--;
+
+      return {
+        x: left / w,
+        y: top / h,
+        w: Math.max(0.2, (right - left) / w),
+        h: Math.max(0.2, (bottom - top) / h)
+      };
+    }
+
+    document.getElementById('autoDetectVpBtn').addEventListener('click', () => {
+      if (!currentImg) return showToast('Load an image or start screen share first.', 'warn');
+      const detected = detectActiveViewport(sourceCanvas, 15);
+      saveViewport(detected);
+      showToast('Auto-detected active game viewport inside borders.', 'success');
+    });
+
+    document.getElementById('resetVpBtn').addEventListener('click', () => {
+      saveViewport({ x: 0, y: 0, w: 1, h: 1 });
+      showToast('Viewport reset to full frame.', 'info');
+    });
+
+    const vpBanner = document.getElementById('vpGuideBanner');
+    const vpGuideText = document.getElementById('vpGuideText');
+
+    function cancelManualVp() {
+      vpClickStep = 0;
+      vpFirstPoint = null;
+      previewCanvas.classList.remove('cursor-crosshair');
+      vpBanner.classList.add('hidden');
+      renderOverlayCanvas();
+    }
+
+    document.getElementById('manualVpBtn').addEventListener('click', () => {
+      if (!currentImg) return showToast('Load an image or start screen share first.', 'warn');
+      vpClickStep = 1;
+      vpFirstPoint = null;
+      previewCanvas.classList.add('cursor-crosshair');
+      vpBanner.classList.remove('hidden');
+      vpGuideText.innerHTML = 'Step 1/2: Click the <strong>TOP-LEFT</strong> corner of the active game screen.';
+    });
+
+    document.getElementById('cancelVpBtn').addEventListener('click', cancelManualVp);
+
+    previewCanvas.addEventListener('click', (e) => {
+      if (vpClickStep === 0 || !currentImg) return;
+      const rect = previewCanvas.getBoundingClientRect();
+      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+
+      if (vpClickStep === 1) {
+        vpFirstPoint = { x: nx, y: ny };
+        vpClickStep = 2;
+        vpGuideText.innerHTML = 'Step 2/2: Click the <strong>BOTTOM-RIGHT</strong> corner of the active game screen.';
+        renderOverlayCanvas();
+      } else if (vpClickStep === 2) {
+        const x1 = Math.min(vpFirstPoint.x, nx);
+        const y1 = Math.min(vpFirstPoint.y, ny);
+        const x2 = Math.max(vpFirstPoint.x, nx);
+        const y2 = Math.max(vpFirstPoint.y, ny);
+        if (x2 - x1 > 0.2 && y2 - y1 > 0.2) {
+          saveViewport({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 });
+          showToast('Saved custom viewport to localStorage.', 'success');
+        } else {
+          showToast('Selected region was too small — try again.', 'warn');
+        }
+        cancelManualVp();
+      }
+    });
+
     function getAdjustedRoi(roi) {
       const dx = parseFloat(document.getElementById('offsetX').value) || 0;
       const dy = parseFloat(document.getElementById('offsetY').value) || 0;
+      const vp = activeViewport;
       return {
         ...roi,
-        x: Math.max(0, Math.min(1 - roi.w, roi.x + dx)),
-        y: Math.max(0, Math.min(1 - roi.h, roi.y + dy))
+        x: Math.max(0, Math.min(1, vp.x + (roi.x + dx) * vp.w)),
+        y: Math.max(0, Math.min(1, vp.y + (roi.y + dy) * vp.h)),
+        w: roi.w * vp.w,
+        h: roi.h * vp.h
       };
     }
 
@@ -655,6 +788,23 @@
       previewCanvas.width = 1920;
       previewCanvas.height = 1080;
       previewCtx.drawImage(sourceCanvas, 0, 0);
+
+      // Draw active viewport dashed outline
+      const vp = activeViewport;
+      previewCtx.save();
+      previewCtx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+      previewCtx.lineWidth = 3;
+      previewCtx.setLineDash([10, 8]);
+      previewCtx.strokeRect(vp.x * 1920, vp.y * 1080, vp.w * 1920, vp.h * 1080);
+      previewCtx.restore();
+
+      // Draw first corner dot during 2-click manual calibration
+      if (vpClickStep === 2 && vpFirstPoint) {
+        previewCtx.fillStyle = '#fbbf24';
+        previewCtx.beginPath();
+        previewCtx.arc(vpFirstPoint.x * 1920, vpFirstPoint.y * 1080, 10, 0, Math.PI * 2);
+        previewCtx.fill();
+      }
 
       if (!document.getElementById('showBoxesToggle').checked) return;
 
@@ -1114,6 +1264,7 @@
     }
 
     // Initialize UI
+    updateViewportBadge();
     renderRosterList();
   </script>
 </body>
