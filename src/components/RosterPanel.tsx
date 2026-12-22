@@ -11,16 +11,17 @@ export function RosterPanel({ roster, onEditUnit, onRemoveUnit }: RosterPanelPro
   const units = Object.values(roster).sort((a, b) => a.name.localeCompare(b.name));
 
   return (
-    <div className="bg-[#102026] border border-[#243f49] rounded-xl p-4 flex-1 flex flex-col">
-      <div className="flex items-center justify-between mb-3">
+    <div className="bg-[#102026] border border-[#243f49] rounded-xl p-4 flex-1 flex flex-col min-h-0">
+      <div className="flex items-center justify-between mb-3 shrink-0">
         <h2 className="font-serif-fe text-sm font-bold text-slate-200">
           Cached Roster (<span className="text-amber-300">{units.length}</span>)
         </h2>
         <span className="text-[11px] text-slate-400 font-mono">localStorage</span>
       </div>
 
-      <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
-        {units.length === 0 ? (
+      <div className={`relative flex-1 ${units.length > 0 ? 'min-h-[340px]' : ''}`}>
+        <div className="space-y-2 max-h-[420px] lg:max-h-none lg:absolute lg:inset-0 overflow-y-auto pr-1">
+          {units.length === 0 ? (
           <div className="text-center py-6 px-3 border border-dashed border-[#213a44] rounded-lg text-xs text-slate-500">
             No characters saved yet. Paste a screenshot above and click{' '}
             <span className="text-slate-300">Save Unit to Local Cache</span>.
@@ -81,6 +82,7 @@ export function RosterPanel({ roster, onEditUnit, onRemoveUnit }: RosterPanelPro
             </div>
           ))
         )}
+        </div>
       </div>
     </div>
   );

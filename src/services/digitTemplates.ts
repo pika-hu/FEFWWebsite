@@ -1,4 +1,5 @@
 import { BASE_ROIS } from '../data/rois';
+import defaultDigitTemplatesJson from '../templates/digits.json';
 import type {
   CalibrationSettings,
   DigitTemplateBank,
@@ -14,11 +15,10 @@ export const TPL_STORAGE_KEY = 'fe_fortunes_weave_digit_templates_v1';
 export const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] as const;
 
 /**
- * Optional hardcoded default digit templates (0-9).
- * Once you auto-extract digits in the browser, click "Copy Base64 JSON"
- * and paste the result here so users get zero-setup template matching.
+ * Bundled default digit templates (0-9) loaded from src/templates/digits.json.
+ * Any user-extracted templates in localStorage are layered on top as overrides.
  */
-export const DEFAULT_DIGIT_TEMPLATES: DigitTemplateBank = {};
+export const DEFAULT_DIGIT_TEMPLATES: DigitTemplateBank = defaultDigitTemplatesJson;
 
 export interface GlyphBox {
   x: number;
@@ -27,21 +27,37 @@ export interface GlyphBox {
   h: number;
 }
 
-export function loadDigitTemplates(): DigitTemplateBank {
+export function loadCustomDigitOverrides(): DigitTemplateBank {
   try {
     const raw = localStorage.getItem(TPL_STORAGE_KEY);
     if (raw) {
       const saved = JSON.parse(raw) as DigitTemplateBank;
-      if (saved && Object.keys(saved).length > 0) return saved;
+      if (saved && typeof saved === 'object') {
+        const overrides: DigitTemplateBank = {};
+        for (const digit of DIGITS) {
+          if (saved[digit] && saved[digit] !== DEFAULT_DIGIT_TEMPLATES[digit]) {
+            overrides[digit] = saved[digit];
+          }
+        }
+        return overrides;
+      }
     }
   } catch {
     // Ignore malformed localStorage value
   }
-  return { ...DEFAULT_DIGIT_TEMPLATES };
+  return {};
 }
 
-export function saveDigitTemplates(templates: DigitTemplateBank): void {
-  localStorage.setItem(TPL_STORAGE_KEY, JSON.stringify(templates));
+export function saveCustomDigitOverrides(overrides: DigitTemplateBank): void {
+  if (Object.keys(overrides).length === 0) {
+    localStorage.removeItem(TPL_STORAGE_KEY);
+    return;
+  }
+  localStorage.setItem(TPL_STORAGE_KEY, JSON.stringify(overrides));
+}
+
+export function getEffectiveDigitTemplates(overrides: DigitTemplateBank): DigitTemplateBank {
+  return { ...DEFAULT_DIGIT_TEMPLATES, ...overrides };
 }
 
 export function countLoadedTemplates(templates: DigitTemplateBank): number {
@@ -227,9 +243,9 @@ export function autoExtractTemplatesFromImage(
   viewport: ViewportRect,
   calibration: CalibrationSettings,
   form: UnitFormState,
-  existingTemplates: DigitTemplateBank,
-): { nextTemplates: DigitTemplateBank; capturedCount: number } {
-  const nextTemplates: DigitTemplateBank = { ...existingTemplates };
+  existingOverrides: DigitTemplateBank,
+): { nextOverrides: DigitTemplateBank; capturedCount: number } {
+  const nextOverrides: DigitTemplateBank = { ...existingOverrides };
   let capturedCount = 0;
 
   for (const [key, baseRoi] of Object.entries(BASE_ROIS) as [RoiKey, RoiDef][]) {
@@ -247,17 +263,27 @@ export function autoExtractTemplatesFromImage(
 
     for (let i = 0; i < valStr.length; i++) {
       const digit = valStr[i];
-      if (!nextTemplates[digit]) {
+      if (!nextOverrides[digit]) {
         const { dataUrl } = glyphBoxToNormalizedVec(patch, boxes[i]);
         if (dataUrl) {
-          nextTemplates[digit] = dataUrl;
+          nextOverrides[digit] = dataUrl;
           capturedCount++;
         }
       }
     }
   }
 
-  return { nextTemplates, capturedCount };
+  return { nextOverrides, capturedCount };
+}
+
+export function downloadTemplatesJson(templates: DigitTemplateBank): void {
+  const blob = new Blob([JSON.stringify(templates, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'digits.json';
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 export async function copyTemplatesJson(templates: DigitTemplateBank): Promise<boolean> {

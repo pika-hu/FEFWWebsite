@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DebugCropStrip } from './components/DebugCropStrip';
 import { DigitTemplateBankCard } from './components/DigitTemplateBankCard';
 import { Dropzone } from './components/Dropzone';
@@ -13,8 +13,10 @@ import { useToasts } from './hooks/useToasts';
 import {
   autoExtractTemplatesFromImage,
   copyTemplatesJson,
-  loadDigitTemplates,
-  saveDigitTemplates,
+  downloadTemplatesJson,
+  getEffectiveDigitTemplates,
+  loadCustomDigitOverrides,
+  saveCustomDigitOverrides,
 } from './services/digitTemplates';
 import {
   buildDebugCropItems,
@@ -53,8 +55,12 @@ export function App() {
   // Persistent app state
   const [viewport, setViewport] = useState<ViewportRect>(() => loadSavedViewport());
   const [roster, setRoster] = useState<RosterCache>(() => readRosterCache());
-  const [digitTemplates, setDigitTemplates] = useState<DigitTemplateBank>(() =>
-    loadDigitTemplates(),
+  const [customDigitOverrides, setCustomDigitOverrides] = useState<DigitTemplateBank>(() =>
+    loadCustomDigitOverrides(),
+  );
+  const digitTemplates = useMemo(
+    () => getEffectiveDigitTemplates(customDigitOverrides),
+    [customDigitOverrides],
   );
 
   // Calibration & UI options
@@ -105,6 +111,7 @@ export function App() {
   const autoSaveRef = useRef(autoSave);
   const rosterRef = useRef(roster);
   const digitTemplatesRef = useRef(digitTemplates);
+  const customDigitOverridesRef = useRef(customDigitOverrides);
   const useTemplateMatchRef = useRef(useTemplateMatch);
 
   viewportRef.current = viewport;
@@ -116,6 +123,7 @@ export function App() {
   autoSaveRef.current = autoSave;
   rosterRef.current = roster;
   digitTemplatesRef.current = digitTemplates;
+  customDigitOverridesRef.current = customDigitOverrides;
   useTemplateMatchRef.current = useTemplateMatch;
 
   const getSourceCanvas = useCallback(() => {
@@ -521,23 +529,23 @@ export function App() {
       return;
     }
 
-    const { nextTemplates, capturedCount } = autoExtractTemplatesFromImage(
+    const { nextOverrides, capturedCount } = autoExtractTemplatesFromImage(
       getSourceCanvas(),
       viewportRef.current,
       calibrationRef.current,
       unitForm,
-      digitTemplatesRef.current,
+      customDigitOverridesRef.current,
     );
 
-    digitTemplatesRef.current = nextTemplates;
-    setDigitTemplates(nextTemplates);
-    saveDigitTemplates(nextTemplates);
+    customDigitOverridesRef.current = nextOverrides;
+    setCustomDigitOverrides(nextOverrides);
+    saveCustomDigitOverrides(nextOverrides);
 
     if (capturedCount > 0) {
-      showToast(`Captured ${capturedCount} new digit template(s) from verified fields!`, 'success');
+      showToast(`Saved ${capturedCount} custom digit override(s) from verified fields!`, 'success');
     } else {
       showToast(
-        'No new digits captured. Ensure fields are filled and crops match cleanly.',
+        'No new custom overrides captured. Ensure fields are filled and crops match cleanly.',
         'info',
       );
     }
@@ -552,11 +560,22 @@ export function App() {
     }
   }, [showToast]);
 
-  const handleClearTemplates = useCallback(() => {
-    digitTemplatesRef.current = {};
-    setDigitTemplates({});
-    saveDigitTemplates({});
-    showToast('Digit template bank cleared.', 'info');
+  const handleDownloadTemplatesJson = useCallback(() => {
+    downloadTemplatesJson(digitTemplatesRef.current);
+    showToast('Downloaded digits.json — replace src/templates/digits.json to update defaults.', 'success');
+  }, [showToast]);
+
+  const handleResetTemplatesToDefaults = useCallback(() => {
+    const hadCustom = Object.keys(customDigitOverridesRef.current).length > 0;
+    customDigitOverridesRef.current = {};
+    setCustomDigitOverrides({});
+    saveCustomDigitOverrides({});
+    showToast(
+      hadCustom
+        ? 'Reset digit templates back to built-in defaults.'
+        : 'Already using built-in default templates.',
+      'info',
+    );
   }, [showToast]);
 
   return (
@@ -612,11 +631,13 @@ export function App() {
 
           <DigitTemplateBankCard
             templates={digitTemplates}
+            customOverrides={customDigitOverrides}
             useTemplateMatch={useTemplateMatch}
             onToggleUseTemplateMatch={setUseTemplateMatch}
             onAutoExtract={handleAutoExtractTemplates}
             onCopyJson={() => void handleCopyTemplatesJson()}
-            onClearTemplates={handleClearTemplates}
+            onDownloadJson={handleDownloadTemplatesJson}
+            onResetToDefaults={handleResetTemplatesToDefaults}
           />
         </section>
 
