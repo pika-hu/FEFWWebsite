@@ -64,9 +64,89 @@ export function countLoadedTemplates(templates: DigitTemplateBank): number {
   return DIGITS.filter((d) => Boolean(templates[d])).length;
 }
 
+function buildTightBox(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  xStart: number,
+  xEnd: number,
+): GlyphBox | null {
+  let left = xEnd;
+  let right = xStart;
+  let top = h;
+  let bottom = -1;
+
+  for (let gx = xStart; gx < xEnd; gx++) {
+    for (let gy = 0; gy < h; gy++) {
+      if (data[(gy * w + gx) * 4] < 128) {
+        if (gx < left) left = gx;
+        if (gx > right) right = gx;
+        if (gy < top) top = gy;
+        if (gy > bottom) bottom = gy;
+      }
+    }
+  }
+
+  if (bottom < top || right < left) return null;
+  const bw = right - left + 1;
+  const bh = bottom - top + 1;
+  if (bw < 8) return null;
+  return { x: left, y: top, w: bw, h: bh };
+}
+
+/**
+ * Splits overly wide merged boxes (e.g. "50" where '5' and '0' touch by 1-2px on a scaled
+ * OBS stream) along the minimum-ink vertical valley in the middle of the box.
+ * Single serif digits have w/h <= 0.85; two touching digits have w/h >= 1.15.
+ */
+function splitTouchingGlyphBox(
+  box: GlyphBox,
+  colInk: readonly number[],
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  depth = 0,
+): GlyphBox[] {
+  if (depth >= 3 || box.w / box.h <= 1.05) {
+    return [box];
+  }
+
+  const searchStart = box.x + Math.max(8, Math.floor(box.w * 0.25));
+  const searchEnd = box.x + Math.min(box.w - 8, Math.ceil(box.w * 0.75));
+  if (searchEnd <= searchStart) return [box];
+
+  let bestX = -1;
+  let minInk = Infinity;
+  const midX = box.x + box.w / 2;
+
+  for (let x = searchStart; x <= searchEnd; x++) {
+    const ink = colInk[x];
+    // Prefer lower ink; break ties closer to the horizontal center of the box
+    if (
+      ink < minInk ||
+      (ink === minInk && Math.abs(x - midX) < Math.abs(bestX - midX))
+    ) {
+      minInk = ink;
+      bestX = x;
+    }
+  }
+
+  if (bestX < 0) return [box];
+
+  const leftBox = buildTightBox(data, w, h, box.x, bestX);
+  const rightBox = buildTightBox(data, w, h, bestX + 1, box.x + box.w);
+  if (!leftBox || !rightBox) return [box];
+
+  return [
+    ...splitTouchingGlyphBox(leftBox, colInk, data, w, h, depth + 1),
+    ...splitTouchingGlyphBox(rightBox, colInk, data, w, h, depth + 1),
+  ];
+}
+
 /**
  * Segments a binarized patch canvas (black glyphs on white background)
- * into individual character bounding boxes via vertical projection.
+ * into individual character bounding boxes via vertical projection, with
+ * automatic valley-splitting for touching digits on scaled/compressed streams.
  */
 export function segmentGlyphsFromPatch(patchCanvas: HTMLCanvasElement): GlyphBox[] {
   const ctx = patchCanvas.getContext('2d');
@@ -83,7 +163,7 @@ export function segmentGlyphsFromPatch(patchCanvas: HTMLCanvasElement): GlyphBox
     }
   }
 
-  const boxes: GlyphBox[] = [];
+  const rawBoxes: GlyphBox[] = [];
   let inGlyph = false;
   let startX = 0;
 
@@ -93,43 +173,23 @@ export function segmentGlyphsFromPatch(patchCanvas: HTMLCanvasElement): GlyphBox
       startX = x;
     } else if (colInk[x] <= 2 && inGlyph) {
       inGlyph = false;
-      if (x - startX >= 8) {
-        // Ignore tiny dust specks
-        let top = h;
-        let bottom = 0;
-        for (let gx = startX; gx < x; gx++) {
-          for (let gy = 0; gy < h; gy++) {
-            if (data[(gy * w + gx) * 4] < 128) {
-              if (gy < top) top = gy;
-              if (gy > bottom) bottom = gy;
-            }
-          }
-        }
-        if (bottom > top) {
-          boxes.push({ x: startX, y: top, w: x - startX, h: bottom - top + 1 });
-        }
-      }
+      const box = buildTightBox(data, w, h, startX, x);
+      if (box) rawBoxes.push(box);
     }
   }
 
   // Handle a glyph touching the right edge of the patch
-  if (inGlyph && w - startX >= 8) {
-    let top = h;
-    let bottom = 0;
-    for (let gx = startX; gx < w; gx++) {
-      for (let gy = 0; gy < h; gy++) {
-        if (data[(gy * w + gx) * 4] < 128) {
-          if (gy < top) top = gy;
-          if (gy > bottom) bottom = gy;
-        }
-      }
-    }
-    if (bottom > top) {
-      boxes.push({ x: startX, y: top, w: w - startX, h: bottom - top + 1 });
-    }
+  if (inGlyph) {
+    const box = buildTightBox(data, w, h, startX, w);
+    if (box) rawBoxes.push(box);
   }
 
-  return boxes;
+  const finalBoxes: GlyphBox[] = [];
+  for (const box of rawBoxes) {
+    finalBoxes.push(...splitTouchingGlyphBox(box, colInk, data, w, h));
+  }
+
+  return finalBoxes;
 }
 
 export function glyphBoxToNormalizedVec(

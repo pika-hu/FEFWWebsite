@@ -32,3 +32,14 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: #d4af37;
 }
+
+/* Hide browser number spinners on compact inline table inputs */
+input[type='number'].no-spinners::-webkit-outer-spin-button,
+input[type='number'].no-spinners::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type='number'].no-spinners {
+  -moz-appearance: textfield;
+}

@@ -81,7 +81,7 @@ export function LiveCapturePanel({
           </label>
           <label
             className="flex items-center gap-2 cursor-pointer select-none"
-            title="Automatically saves valid entries (Sum = Rating) if the character is not already in the cache"
+            title="Automatically saves verified entries (Sum = Rating), overwriting existing cached data for that character"
           >
             <input
               type="checkbox"
@@ -89,7 +89,7 @@ export function LiveCapturePanel({
               onChange={(e) => onToggleAutoSave(e.target.checked)}
               className="accent-emerald-400 rounded"
             />
-            <span className="text-emerald-300/90">Auto-save verified (no overwrite)</span>
+            <span className="text-emerald-300/90">Auto-save verified (overwrites existing)</span>
           </label>
         </div>
         <span className="text-[11px] text-slate-400">

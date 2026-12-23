@@ -1,5 +1,4 @@
-import { createWorker, PSM, type Worker } from 'tesseract.js';
-import { KNOWN_CLASSES, KNOWN_CHARACTERS } from '../data/dictionaries';
+import { createScheduler, createWorker, PSM, type Scheduler, type Worker } from 'tesseract.js';
 import { BASE_ROIS } from '../data/rois';
 import type {
   CalibrationSettings,
@@ -15,51 +14,85 @@ import {
   matchNumberWithTemplates,
 } from './digitTemplates';
 import { buildPreprocessedPatch, getAdjustedRoi } from './imagePrep';
+import {
+  resolveCharacterName,
+  resolveClassName,
+  type NameResolutionOptions,
+} from './nameMatcher';
 
 let persistentWorker: Worker | null = null;
+let alphaSchedulerPromise: Promise<Scheduler> | null = null;
 
-async function getOcrWorker(): Promise<Worker> {
+export async function getOcrWorker(): Promise<Worker> {
   if (!persistentWorker) {
     persistentWorker = await createWorker('eng');
   }
   return persistentWorker;
 }
 
-export function cleanAlphaText(str: string): string {
-  return (str || '').replace(/[^a-zA-Z\s'-]/g, '').replace(/\s+/g, ' ').trim();
+/**
+ * Parallel 2-worker Tesseract scheduler pre-configured for alpha text (Names & Classes).
+ * Warmed up in parallel with getDisplayMedia() so first-page scans have zero startup stall.
+ */
+export function getAlphaOcrScheduler(poolSize = 2): Promise<Scheduler> {
+  if (!alphaSchedulerPromise) {
+    alphaSchedulerPromise = (async () => {
+      const scheduler = createScheduler();
+      const workers = await Promise.all(
+        Array.from({ length: poolSize }, async () => {
+          const w = await createWorker('eng');
+          await w.setParameters({
+            tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz '-",
+            tessedit_pageseg_mode: PSM.SINGLE_LINE,
+          });
+          return w;
+        }),
+      );
+      for (const w of workers) {
+        scheduler.addWorker(w);
+      }
+      return scheduler;
+    })();
+  }
+  return alphaSchedulerPromise;
 }
 
-export function levenshtein(a: string, b: string): number {
-  const dp: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i]);
-  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
-  for (let i = 1; i <= a.length; i++) {
-    for (let j = 1; j <= b.length; j++) {
-      dp[i][j] =
-        a[i - 1] === b[j - 1]
-          ? dp[i - 1][j - 1]
-          : Math.min(dp[i - 1][j - 1] + 1, dp[i][j - 1] + 1, dp[i - 1][j] + 1);
-    }
-  }
-  return dp[a.length][b.length];
+export async function warmupAlphaOcrScheduler(): Promise<void> {
+  await getAlphaOcrScheduler(2);
 }
 
-export function snapToDictionary(
-  raw: string,
-  dict: readonly string[],
-  maxDist = 3,
-): string {
-  if (!raw) return '';
-  let best = raw;
-  let bestDist = Infinity;
-  const target = raw.toLowerCase();
-  for (const candidate of dict) {
-    const dist = levenshtein(target, candidate.toLowerCase());
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = candidate;
-    }
-  }
-  return bestDist <= maxDist ? best : raw;
+export interface AlphaOcrResult {
+  text: string;
+  confidence: number;
+}
+
+export async function recognizeAlphaBatch(
+  images: readonly (Blob | HTMLCanvasElement)[],
+): Promise<AlphaOcrResult[]> {
+  if (images.length === 0) return [];
+  const scheduler = await getAlphaOcrScheduler(2);
+  const results = await Promise.all(
+    images.map((img) => scheduler.addJob('recognize', img)),
+  );
+  return results.map((res) => ({
+    text: res.data.text.trim(),
+    confidence: res.data.confidence,
+  }));
+}
+
+export async function recognizeNumericFallback(
+  image: Blob | HTMLCanvasElement,
+): Promise<number | null> {
+  const worker = await getOcrWorker();
+  await worker.setParameters({
+    tessedit_char_whitelist: '0123456789',
+    tessedit_pageseg_mode: PSM.SINGLE_LINE,
+  });
+  const {
+    data: { text },
+  } = await worker.recognize(image);
+  const digits = text.replace(/\D/g, '');
+  return digits ? parseInt(digits, 10) : null;
 }
 
 export interface ExtractionCallbacks {
@@ -78,6 +111,7 @@ export async function extractUnitStats(
   calibration: CalibrationSettings,
   callbacks: ExtractionCallbacks,
   templateOptions?: TemplateMatchOptions,
+  nameOptions?: NameResolutionOptions,
 ): Promise<UnitFormState> {
   callbacks.onStatus('Loading OCR...', 'working');
   const worker = await getOcrWorker();
@@ -167,8 +201,7 @@ export async function extractUnitStats(
     calibration.threshold,
   );
   const nameRes = await worker.recognize(namePatch);
-  const cleanName = cleanAlphaText(nameRes.data.text);
-  extracted.name = snapToDictionary(cleanName, KNOWN_CHARACTERS, 3);
+  extracted.name = resolveCharacterName(nameRes.data.text, nameOptions);
   callbacks.onField('name', extracted.name);
 
   // Class (strip any 1-char stray artifact if flanking icon touches edge)
@@ -179,10 +212,7 @@ export async function extractUnitStats(
     calibration.threshold,
   );
   const classRes = await worker.recognize(classPatch);
-  const cleanClass = cleanAlphaText(classRes.data.text)
-    .replace(/^[A-Za-z]\s+/, '')
-    .replace(/\s+[A-Za-z]$/, '');
-  extracted.class = snapToDictionary(cleanClass, KNOWN_CLASSES, 4);
+  extracted.class = resolveClassName(classRes.data.text);
   callbacks.onField('class', extracted.class);
 
   return extracted;

@@ -26,8 +26,8 @@ export function drawNormalizedSource(
   sourceCanvas: HTMLCanvasElement,
   imageSource: CanvasImageSource,
 ): void {
-  sourceCanvas.width = SOURCE_WIDTH;
-  sourceCanvas.height = SOURCE_HEIGHT;
+  if (sourceCanvas.width !== SOURCE_WIDTH) sourceCanvas.width = SOURCE_WIDTH;
+  if (sourceCanvas.height !== SOURCE_HEIGHT) sourceCanvas.height = SOURCE_HEIGHT;
   const ctx = sourceCanvas.getContext('2d');
   if (!ctx) return;
   ctx.imageSmoothingEnabled = true;
@@ -46,8 +46,8 @@ export function renderOverlayToCanvas(
   const ctx = previewCanvas.getContext('2d');
   if (!ctx) return;
 
-  previewCanvas.width = SOURCE_WIDTH;
-  previewCanvas.height = SOURCE_HEIGHT;
+  if (previewCanvas.width !== SOURCE_WIDTH) previewCanvas.width = SOURCE_WIDTH;
+  if (previewCanvas.height !== SOURCE_HEIGHT) previewCanvas.height = SOURCE_HEIGHT;
   ctx.drawImage(sourceCanvas, 0, 0);
 
   // Draw active viewport dashed outline

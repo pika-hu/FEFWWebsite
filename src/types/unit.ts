@@ -9,6 +9,16 @@ export type RoiKey =
   | 'rating'
   | StatKey;
 
+export type ImportMode = 'view-status' | 'unit-list';
+
+export type UnitSource =
+  | 'view-status'
+  | 'unit-list-status'
+  | 'unit-list-stats'
+  | 'manual';
+
+export type UnitCompleteness = 'complete' | 'missing-stats' | 'missing-status';
+
 export interface RoiDef {
   x: number;
   y: number;
@@ -34,16 +44,49 @@ export interface CalibrationSettings {
 
 export type UnitStats = Record<StatKey, number>;
 
+export type BoostedStatMap = Partial<Record<StatKey | 'rating', boolean>>;
+
 export interface SavedUnit {
+  name: string;
+  class?: string;
+  lv?: number;
+  hp?: number;
+  mov?: number | null;
+  rating?: number;
+  ratingVerified: boolean;
+  stats?: UnitStats;
+  boostedStats?: BoostedStatMap;
+  hasStatus?: boolean;
+  hasBasicStats?: boolean;
+  statusUpdatedAt?: string;
+  statsUpdatedAt?: string;
+  sources?: UnitSource[];
+  updatedAt: string;
+}
+
+export interface UnitStatusPatch {
   name: string;
   class: string;
   lv: number;
   hp: number;
-  mov: number;
+  mov?: number | null;
+  source?: UnitSource;
+}
+
+export interface UnitBasicStatsPatch {
+  name: string;
   rating: number;
-  ratingVerified: boolean;
   stats: UnitStats;
-  updatedAt: string;
+  ratingVerified: boolean;
+  boostedStats?: BoostedStatMap;
+  source?: UnitSource;
+}
+
+export interface MergeUnitResult {
+  roster: RosterCache;
+  unit: SavedUnit;
+  canonicalName: string;
+  action: 'created' | 'merged' | 'updated';
 }
 
 export type RosterCache = Record<string, SavedUnit>;

@@ -1,0 +1,937 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { FULL_VIEWPORT } from '../data/rois';
+import {
+  UNIT_LIST_ROW_COUNT,
+  UNIT_LIST_ROW_HEIGHT,
+  UNIT_LIST_ROW_PITCH_Y,
+  UNIT_LIST_ROW_START_Y,
+  type DetectedUnitListTab,
+  type UnitListTab,
+} from '../data/unitListLayout';
+import {
+  getEffectiveDigitTemplates,
+  loadCustomDigitOverrides,
+} from '../services/digitTemplates';
+import { drawNormalizedSource } from '../services/imagePrep';
+import { warmupAlphaOcrScheduler } from '../services/ocr';
+import {
+  isUnitComplete,
+  mergeUnitBasicStats,
+  mergeUnitStatus,
+} from '../services/rosterStore';
+import {
+  editableStatsToUnitStats,
+  revalidateBasicStatsRow,
+  revalidateStatusRow,
+  type ExtractedBasicStatsRow,
+  type ExtractedStatusRow,
+  type UnitListExtractionResult,
+} from '../services/unitListOcr';
+import {
+  buildUnitListRowDebugCrops,
+  renderUnitListOverlay,
+  type RowOverlayStatus,
+  type UnitListDebugCropItem,
+} from '../services/unitListPrep';
+import {
+  LiveFrameGrabber,
+  UnitListVisionClient,
+  type WorkerProcessOutcome,
+} from '../services/unitListWorkerClient';
+import {
+  detectActiveViewport,
+  loadSavedViewport,
+  persistViewport,
+} from '../services/viewport';
+import type { RosterCache, SavedUnit, StatKey, ToastTone, ViewportRect } from '../types/unit';
+import { Dropzone } from './Dropzone';
+import { RosterPanel } from './RosterPanel';
+import { UnitListBatchReviewCard } from './UnitListBatchReviewCard';
+import {
+  UnitListLiveCapturePanel,
+  type LiveScrollSessionStats,
+} from './UnitListLiveCapturePanel';
+import {
+  UnitListPreviewCard,
+  type TabSelectionMode,
+  type UnitListCalibration,
+} from './UnitListPreviewCard';
+import { UnitListRowCropStrip } from './UnitListRowCropStrip';
+
+interface UnitListWorkspaceProps {
+  roster: RosterCache;
+  protagonistName: string;
+  onChangeProtagonistName: (name: string) => void;
+  onUpdateRoster: (next: RosterCache) => void;
+  onEditUnitInSingleView: (unit: SavedUnit) => void;
+  onRemoveUnit: (name: string) => void;
+  showToast: (message: string, tone?: ToastTone) => void;
+}
+
+const DEFAULT_UL_CALIB: UnitListCalibration = { offsetX: 0, offsetY: 0, contrastDelta: 75 };
+const EMPTY_SESSION_STATS: LiveScrollSessionStats = {
+  statusCaptured: 0,
+  basicCaptured: 0,
+  overlapsSkipped: 0,
+  portraitHits: 0,
+};
+const LIVE_PREVIEW_INTERVAL_MS = 66; // ~15 fps smooth preview without GPU buffer churn
+
+export function UnitListWorkspace({
+  roster,
+  protagonistName,
+  onChangeProtagonistName,
+  onUpdateRoster,
+  onEditUnitInSingleView,
+  onRemoveUnit,
+  showToast,
+}: UnitListWorkspaceProps) {
+  const allUnits = Object.values(roster);
+  const completeUnits = allUnits.filter(isUnitComplete).length;
+  const partialUnits = allUnits.length - completeUnits;
+
+  // Shared viewport & digit templates (reuses the built-in 0-9 bank)
+  const [viewport, setViewport] = useState<ViewportRect>(() => loadSavedViewport());
+  const digitTemplates = useMemo(
+    () => getEffectiveDigitTemplates(loadCustomDigitOverrides()),
+    [],
+  );
+
+  // Unit List UI & calibration state
+  const [tabMode, setTabMode] = useState<TabSelectionMode>('auto');
+  const [detectedTab, setDetectedTab] = useState<DetectedUnitListTab>('unknown');
+  const [activeTab, setActiveTab] = useState<UnitListTab>('basic');
+  const [showBoxes, setShowBoxes] = useState(true);
+  const [autoScan, setAutoScan] = useState(true);
+  const [autoScrollRecord, setAutoScrollRecord] = useState(false);
+  const [autoMerge, setAutoMerge] = useState(true);
+  const [strictRosterGuard, setStrictRosterGuard] = useState(true);
+  const [selectedRow, setSelectedRow] = useState(0);
+  const [calib, setCalib] = useState<UnitListCalibration>(DEFAULT_UL_CALIB);
+
+  // 2-click viewport calibration state
+  const [vpClickStep, setVpClickStep] = useState<0 | 1 | 2>(0);
+  const [vpFirstPoint, setVpFirstPoint] = useState<{ x: number; y: number } | null>(null);
+
+  // Image, Live Capture & extraction state
+  const [hasImage, setHasImage] = useState(false);
+  const [resolutionText, setResolutionText] = useState('No image');
+  const [isLive, setIsLive] = useState(false);
+  const [liveStatusLabel, setLiveStatusLabel] = useState('Disconnected');
+  const [sessionStats, setSessionStats] = useState<LiveScrollSessionStats>(EMPTY_SESSION_STATS);
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanStatusText, setScanStatusText] = useState('Ready');
+  const [debugCrops, setDebugCrops] = useState<UnitListDebugCropItem[]>([]);
+  const [extraction, setExtraction] = useState<UnitListExtractionResult | null>(null);
+
+  // DOM, canvas & worker refs
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const visionClientRef = useRef<UnitListVisionClient | null>(null);
+  const frameGrabberRef = useRef<LiveFrameGrabber>(new LiveFrameGrabber());
+
+  // Live stream refs
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const liveRafRef = useRef<number | null>(null);
+  const watchIntervalRef = useRef<number | null>(null);
+  const lastPreviewDrawRef = useRef(0);
+
+  // Latest-state refs for async/interval/RAF loops
+  const hasImageRef = useRef(false);
+  const isScanningRef = useRef(false);
+  const viewportRef = useRef(viewport);
+  const calibRef = useRef(calib);
+  const activeTabRef = useRef(activeTab);
+  const tabModeRef = useRef(tabMode);
+  const showBoxesRef = useRef(showBoxes);
+  const autoScanRef = useRef(autoScan);
+  const autoScrollRecordRef = useRef(autoScrollRecord);
+  const autoMergeRef = useRef(autoMerge);
+  const strictRosterGuardRef = useRef(strictRosterGuard);
+  const selectedRowRef = useRef(selectedRow);
+  const vpFirstPointRef = useRef(vpFirstPoint);
+  const rosterRef = useRef(roster);
+  const protagonistNameRef = useRef(protagonistName);
+
+  viewportRef.current = viewport;
+  calibRef.current = calib;
+  activeTabRef.current = activeTab;
+  tabModeRef.current = tabMode;
+  showBoxesRef.current = showBoxes;
+  autoScanRef.current = autoScan;
+  autoScrollRecordRef.current = autoScrollRecord;
+  autoMergeRef.current = autoMerge;
+  strictRosterGuardRef.current = strictRosterGuard;
+  selectedRowRef.current = selectedRow;
+  vpFirstPointRef.current = vpFirstPoint;
+  rosterRef.current = roster;
+  protagonistNameRef.current = protagonistName;
+
+  const getSourceCanvas = useCallback(() => {
+    if (!sourceCanvasRef.current) {
+      sourceCanvasRef.current = document.createElement('canvas');
+    }
+    return sourceCanvasRef.current;
+  }, []);
+
+  const getVisionClient = useCallback(() => {
+    if (!visionClientRef.current) {
+      visionClientRef.current = new UnitListVisionClient();
+    }
+    return visionClientRef.current;
+  }, []);
+
+  const rowStatuses: RowOverlayStatus[] = useMemo(() => {
+    if (!extraction) return Array.from({ length: UNIT_LIST_ROW_COUNT }, () => 'idle');
+    return extraction.rows.map((r) => {
+      if (r.skipped) return 'cached';
+      if (r.empty) return 'empty';
+      return r.valid ? 'valid' : 'warn';
+    });
+  }, [extraction]);
+
+  const rowStatusesRef = useRef(rowStatuses);
+  rowStatusesRef.current = rowStatuses;
+
+  const redrawOverlay = useCallback(() => {
+    const preview = previewCanvasRef.current;
+    if (!preview || !hasImageRef.current) return;
+    renderUnitListOverlay(
+      preview,
+      getSourceCanvas(),
+      activeTabRef.current,
+      viewportRef.current,
+      calibRef.current,
+      showBoxesRef.current,
+      selectedRowRef.current,
+      rowStatusesRef.current,
+      vpFirstPointRef.current,
+    );
+  }, [getSourceCanvas]);
+
+  const rebuildDebugCrops = useCallback(() => {
+    if (!hasImageRef.current) return;
+    const crops = buildUnitListRowDebugCrops(
+      getSourceCanvas(),
+      activeTabRef.current,
+      selectedRowRef.current,
+      viewportRef.current,
+      calibRef.current,
+      calibRef.current.contrastDelta,
+    );
+    setDebugCrops(crops);
+  }, [getSourceCanvas]);
+
+  useEffect(() => {
+    redrawOverlay();
+  }, [
+    viewport,
+    calib,
+    activeTab,
+    showBoxes,
+    selectedRow,
+    rowStatuses,
+    vpFirstPoint,
+    hasImage,
+    redrawOverlay,
+  ]);
+
+  // Only regenerate PNG debug crops on user interaction (row click, slider change, tab change), never on live scroll ticks
+  useEffect(() => {
+    rebuildDebugCrops();
+  }, [viewport, calib, activeTab, selectedRow, hasImage, rebuildDebugCrops]);
+
+  const commitBatchRows = useCallback(
+    (result: UnitListExtractionResult, onlyValid: boolean): number => {
+      let nextRoster = rosterRef.current;
+      let count = 0;
+
+      if (result.tab === 'status') {
+        for (const row of result.rows) {
+          if (row.empty || row.skipped || !row.name.trim()) continue;
+          if (onlyValid ? !row.valid : !row.selected) continue;
+          const res = mergeUnitStatus(nextRoster, {
+            name: row.name.trim(),
+            class: row.unitClass.trim() || 'Unknown',
+            lv: row.lv ?? 1,
+            hp: row.hp ?? 0,
+            source: 'unit-list-status',
+          });
+          nextRoster = res.roster;
+          count++;
+        }
+      } else {
+        for (const row of result.rows) {
+          if (row.empty || row.skipped || !row.name.trim()) continue;
+          if (onlyValid ? !row.valid : !row.selected) continue;
+          const unitStats = editableStatsToUnitStats(row.stats);
+          const statSum = Object.values(unitStats).reduce((a, b) => a + b, 0);
+          const rating = row.rating ?? statSum;
+          const res = mergeUnitBasicStats(nextRoster, {
+            name: row.name.trim(),
+            rating,
+            stats: unitStats,
+            ratingVerified: rating > 0 && statSum === rating,
+            boostedStats: row.boostedStats,
+            source: 'unit-list-stats',
+          });
+          nextRoster = res.roster;
+          count++;
+        }
+      }
+
+      if (count > 0) {
+        rosterRef.current = nextRoster;
+        onUpdateRoster(nextRoster);
+      }
+
+      return count;
+    },
+    [onUpdateRoster],
+  );
+
+  const handleWorkerOutcome = useCallback(
+    (outcome: WorkerProcessOutcome, isLiveAuto: boolean) => {
+      setDetectedTab(outcome.detectedTab);
+
+      if (outcome.kind === 'status') {
+        if (outcome.status === 'scrolling') {
+          setLiveStatusLabel('Scrolling...');
+        } else if (outcome.status === 'waiting-settle') {
+          setLiveStatusLabel('Waiting to settle...');
+        } else if (outcome.status === 'settled') {
+          setLiveStatusLabel('Live (settled)');
+        } else if (outcome.status === 'all-recorded') {
+          setLiveStatusLabel('Live (all rows recorded)');
+        } else if (outcome.status === 'ignored-tab') {
+          if (outcome.detectedTab === 'skills') setLiveStatusLabel('Paused (Skills tab)');
+          else if (outcome.detectedTab === 'combat') setLiveStatusLabel('Paused (Combat Stats tab)');
+          else setLiveStatusLabel('Waiting for Unit List...');
+          if (!isLiveAuto && (outcome.detectedTab === 'skills' || outcome.detectedTab === 'combat')) {
+            showToast(
+              `Detected "${outcome.detectedTab === 'skills' ? 'Skills' : 'Combat Stats'}" tab — switch to Status or Basic Stats to extract.`,
+              'warn',
+            );
+          }
+        }
+        return;
+      }
+
+      const { result, portraitHits, verifiedPortraitBindings } = outcome;
+      if (activeTabRef.current !== result.tab) {
+        activeTabRef.current = result.tab;
+        setActiveTab(result.tab);
+      }
+
+      // Bind verified portraits back into the worker for instant 0-OCR lookup on the other tab
+      if (verifiedPortraitBindings.length > 0) {
+        getVisionClient().bindPortraits(verifiedPortraitBindings);
+      }
+
+      setExtraction(result);
+
+      const skippedCount = result.rows.filter((r) => Boolean(r.skipped)).length;
+      const scannedPopulated = result.rows.filter((r) => !r.empty && !r.skipped);
+      const validCount = scannedPopulated.filter((r) => r.valid).length;
+      const tabLabel = result.tab === 'status' ? 'Status' : 'Basic Stats';
+      const timingLabel =
+        result.elapsedMs < 1000
+          ? `${result.elapsedMs}ms`
+          : `${(result.elapsedMs / 1000).toFixed(1)}s`;
+
+      setScanStatusText(`${validCount} / ${scannedPopulated.length} valid (${timingLabel})`);
+
+      if (isLiveAuto || mediaStreamRef.current) {
+        setSessionStats((prev) => ({
+          statusCaptured:
+            result.tab === 'status' ? prev.statusCaptured + validCount : prev.statusCaptured,
+          basicCaptured:
+            result.tab === 'basic' ? prev.basicCaptured + validCount : prev.basicCaptured,
+          overlapsSkipped: prev.overlapsSkipped + skippedCount,
+          portraitHits: prev.portraitHits + portraitHits,
+        }));
+      }
+
+      if (autoMergeRef.current && validCount > 0) {
+        const mergedCount = commitBatchRows(result, true);
+        const extras: string[] = [];
+        if (portraitHits > 0) extras.push(`${portraitHits} 0-OCR`);
+        if (skippedCount > 0) extras.push(`${skippedCount} skipped`);
+        const suffix = extras.length > 0 ? ` (${extras.join(', ')})` : '';
+
+        if (validCount === scannedPopulated.length) {
+          showToast(`Merged ${mergedCount} ${tabLabel} row(s) in ${timingLabel}${suffix}`, 'success');
+        } else {
+          showToast(
+            `Merged ${mergedCount} valid row(s)${suffix} — review ${scannedPopulated.length - validCount} flagged row(s).`,
+            'warn',
+          );
+        }
+      } else if (validCount === scannedPopulated.length && scannedPopulated.length > 0) {
+        showToast(`Extracted ${validCount} ${tabLabel} rows in ${timingLabel}!`, 'success');
+      } else if (scannedPopulated.length > 0) {
+        showToast(
+          `Extracted ${scannedPopulated.length} rows (${validCount} valid) — review highlighted rows.`,
+          'warn',
+        );
+      }
+    },
+    [commitBatchRows, getVisionClient, showToast],
+  );
+
+  // Unified frozen-frame scan runner (used by static images, Re-Scan, and manual Capture Page Now)
+  const runStaticOrManualScan = useCallback(
+    async (overrideTabMode?: TabSelectionMode) => {
+      if (!hasImageRef.current || isScanningRef.current) return;
+      isScanningRef.current = true;
+      setIsScanning(true);
+      setScanStatusText('Initializing vision worker...');
+
+      try {
+        const client = getVisionClient();
+        await client.init(digitTemplates);
+        // Freeze current sourceCanvas as an immutable ImageBitmap for zero-copy worker transfer
+        const frozenBitmap = await createImageBitmap(getSourceCanvas());
+        const outcome = await client.processFrame({
+          frame: frozenBitmap,
+          tabMode: overrideTabMode ?? tabModeRef.current,
+          viewport: viewportRef.current,
+          offsetX: calibRef.current.offsetX,
+          offsetY: calibRef.current.offsetY,
+          contrastDelta: calibRef.current.contrastDelta,
+          forceCapture: true,
+          useTemplates: true,
+          strictRosterGuard: strictRosterGuardRef.current,
+          nameOptions: {
+            cachedNames: Object.keys(rosterRef.current),
+            protagonistName: protagonistNameRef.current,
+          },
+          onProgress: (msg) => setScanStatusText(msg),
+        });
+        handleWorkerOutcome(outcome, false);
+      } catch (err) {
+        console.error(err);
+        setScanStatusText('Scan failed');
+        showToast('Unit List extraction encountered an error.', 'error');
+      } finally {
+        isScanningRef.current = false;
+        setIsScanning(false);
+        if (mediaStreamRef.current) {
+          setLiveStatusLabel('Live');
+        }
+      }
+    },
+    [digitTemplates, getSourceCanvas, getVisionClient, handleWorkerOutcome, showToast],
+  );
+
+  // --- LIVE SCREEN SHARE (WEB WORKER + ZERO-COPY VIDEOFRAME + PARALLEL INIT) ---
+  const resetLiveSession = useCallback(() => {
+    visionClientRef.current?.resetSession();
+    setSessionStats(EMPTY_SESSION_STATS);
+    showToast('Live scroll session reset — portraits & overlaps cleared.', 'info');
+  }, [showToast]);
+
+  const stopScreenCapture = useCallback(() => {
+    if (liveRafRef.current !== null) {
+      cancelAnimationFrame(liveRafRef.current);
+      liveRafRef.current = null;
+    }
+    if (watchIntervalRef.current !== null) {
+      window.clearInterval(watchIntervalRef.current);
+      watchIntervalRef.current = null;
+    }
+    frameGrabberRef.current.stop();
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setIsLive(false);
+    setLiveStatusLabel('Disconnected');
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopScreenCapture();
+      visionClientRef.current?.dispose();
+      visionClientRef.current = null;
+    };
+  }, [stopScreenCapture]);
+
+  const startScreenCapture = useCallback(async () => {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      showToast('Screen capture API is not supported in this browser.', 'error');
+      return;
+    }
+
+    setLiveStatusLabel('Initializing...');
+    const client = getVisionClient();
+
+    try {
+      // Parallelize browser screen-share picker with Vision Worker + 2-worker Tesseract Scheduler warmup!
+      const [stream] = await Promise.all([
+        navigator.mediaDevices.getDisplayMedia({
+          video: {
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
+          audio: false,
+        }),
+        client.init(digitTemplates),
+        warmupAlphaOcrScheduler(),
+      ]);
+
+      const video = videoRef.current;
+      if (!video) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      mediaStreamRef.current = stream;
+      client.resetSession();
+      setSessionStats(EMPTY_SESSION_STATS);
+
+      video.srcObject = stream;
+      await video.play();
+      setIsLive(true);
+      setLiveStatusLabel('Live');
+
+      const [videoTrack] = stream.getVideoTracks();
+      if (videoTrack) {
+        videoTrack.addEventListener('ended', stopScreenCapture);
+        frameGrabberRef.current.start(videoTrack);
+      }
+
+      // Smooth ~15 fps preview loop (no GPU buffer reallocation!)
+      lastPreviewDrawRef.current = 0;
+      const loop = (now: number) => {
+        if (!mediaStreamRef.current || !videoRef.current) return;
+        const v = videoRef.current;
+        if (v.readyState >= 2 && now - lastPreviewDrawRef.current >= LIVE_PREVIEW_INTERVAL_MS) {
+          lastPreviewDrawRef.current = now;
+          drawNormalizedSource(getSourceCanvas(), v);
+          if (!hasImageRef.current) {
+            hasImageRef.current = true;
+            setHasImage(true);
+          }
+          setResolutionText(`LIVE ${v.videoWidth}×${v.videoHeight}`);
+          redrawOverlay();
+        }
+        liveRafRef.current = requestAnimationFrame(loop);
+      };
+      liveRafRef.current = requestAnimationFrame(loop);
+
+      // 200ms zero-copy frozen-frame watcher (all diffing & template matching off main thread!)
+      if (watchIntervalRef.current !== null) {
+        window.clearInterval(watchIntervalRef.current);
+      }
+      watchIntervalRef.current = window.setInterval(() => {
+        const v = videoRef.current;
+        if (!mediaStreamRef.current || !v || v.readyState < 2 || isScanningRef.current) {
+          return;
+        }
+        if (!autoScrollRecordRef.current) {
+          setLiveStatusLabel('Live (auto-record off)');
+          return;
+        }
+
+        void (async () => {
+          if (isScanningRef.current) return;
+          const frame = await frameGrabberRef.current.takeFrame(v);
+          if (!frame) return;
+
+          isScanningRef.current = true;
+          try {
+            const outcome = await client.processFrame({
+              frame,
+              tabMode: tabModeRef.current,
+              viewport: viewportRef.current,
+              offsetX: calibRef.current.offsetX,
+              offsetY: calibRef.current.offsetY,
+              contrastDelta: calibRef.current.contrastDelta,
+              forceCapture: false,
+              useTemplates: true,
+              strictRosterGuard: strictRosterGuardRef.current,
+              nameOptions: {
+                cachedNames: Object.keys(rosterRef.current),
+                protagonistName: protagonistNameRef.current,
+              },
+              onProgress: (msg) => {
+                setLiveStatusLabel(msg);
+                setScanStatusText(msg);
+              },
+            });
+            handleWorkerOutcome(outcome, true);
+          } catch (err) {
+            console.error(err);
+          } finally {
+            isScanningRef.current = false;
+          }
+        })();
+      }, 200);
+
+      showToast(
+        'Live screen share ready (worker & OCR warmed up). Enable "Auto-record while scrolling" to begin.',
+        'success',
+      );
+    } catch (err) {
+      console.warn('Screen share cancelled or failed:', err);
+      setLiveStatusLabel('Disconnected');
+      showToast('Screen share cancelled.', 'info');
+    }
+  }, [
+    digitTemplates,
+    getSourceCanvas,
+    getVisionClient,
+    handleWorkerOutcome,
+    redrawOverlay,
+    showToast,
+    stopScreenCapture,
+  ]);
+
+  const handleCapturePageNow = useCallback(() => {
+    const v = videoRef.current;
+    if (!mediaStreamRef.current || !v || v.readyState < 2) return;
+    drawNormalizedSource(getSourceCanvas(), v);
+    hasImageRef.current = true;
+    setHasImage(true);
+    redrawOverlay();
+    rebuildDebugCrops();
+    void runStaticOrManualScan();
+  }, [getSourceCanvas, rebuildDebugCrops, redrawOverlay, runStaticOrManualScan]);
+
+  // --- STATIC SCREENSHOT INTAKE ---
+  const handleImageFile = useCallback(
+    (file: File) => {
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const result = ev.target?.result;
+        if (typeof result !== 'string') return;
+        const img = new Image();
+        img.onload = () => {
+          drawNormalizedSource(getSourceCanvas(), img);
+          hasImageRef.current = true;
+          setHasImage(true);
+          setExtraction(null);
+          setResolutionText(`${img.width}×${img.height} → 1080p`);
+          redrawOverlay();
+          rebuildDebugCrops();
+
+          if (autoScanRef.current) {
+            void runStaticOrManualScan();
+          }
+        };
+        img.src = result;
+      };
+      reader.readAsDataURL(file);
+    },
+    [getSourceCanvas, rebuildDebugCrops, redrawOverlay, runStaticOrManualScan],
+  );
+
+  const handleTabModeChange = (mode: TabSelectionMode) => {
+    setTabMode(mode);
+    tabModeRef.current = mode;
+    if (mode === 'status' || mode === 'basic') {
+      activeTabRef.current = mode;
+      setActiveTab(mode);
+    } else if (detectedTab === 'status' || detectedTab === 'basic') {
+      activeTabRef.current = detectedTab;
+      setActiveTab(detectedTab);
+    }
+  };
+
+  // Viewport actions
+  const applyViewport = useCallback((next: ViewportRect) => {
+    viewportRef.current = next;
+    setViewport(next);
+    persistViewport(next);
+  }, []);
+
+  const handleAutoDetectVp = () => {
+    if (!hasImageRef.current) {
+      showToast('Load a Unit List screenshot or start screen share first.', 'warn');
+      return;
+    }
+    const detected = detectActiveViewport(getSourceCanvas(), 15);
+    applyViewport(detected);
+    showToast('Auto-detected active game viewport inside borders.', 'success');
+  };
+
+  const handleResetVp = () => {
+    applyViewport(FULL_VIEWPORT);
+    showToast('Viewport reset to full frame.', 'info');
+  };
+
+  const handleCanvasClick = (e: MouseEvent<HTMLCanvasElement>) => {
+    if (!hasImageRef.current) return;
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+
+    if (vpClickStep === 1) {
+      setVpFirstPoint({ x: nx, y: ny });
+      setVpClickStep(2);
+      return;
+    }
+    if (vpClickStep === 2 && vpFirstPoint) {
+      const x1 = Math.min(vpFirstPoint.x, nx);
+      const y1 = Math.min(vpFirstPoint.y, ny);
+      const x2 = Math.max(vpFirstPoint.x, nx);
+      const y2 = Math.max(vpFirstPoint.y, ny);
+      if (x2 - x1 > 0.2 && y2 - y1 > 0.2) {
+        applyViewport({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 });
+        showToast('Saved custom viewport to localStorage.', 'success');
+      } else {
+        showToast('Selected region was too small — try again.', 'warn');
+      }
+      setVpClickStep(0);
+      setVpFirstPoint(null);
+      return;
+    }
+
+    const vp = viewportRef.current;
+    const relY = (ny - vp.y) / vp.h - calibRef.current.offsetY;
+    const idx = Math.floor((relY - UNIT_LIST_ROW_START_Y) / UNIT_LIST_ROW_PITCH_Y);
+    if (idx >= 0 && idx < UNIT_LIST_ROW_COUNT) {
+      const offsetWithinPitch = relY - (UNIT_LIST_ROW_START_Y + idx * UNIT_LIST_ROW_PITCH_Y);
+      if (offsetWithinPitch >= 0 && offsetWithinPitch <= UNIT_LIST_ROW_HEIGHT) {
+        setSelectedRow(idx);
+      }
+    }
+  };
+
+  // Batch staging table handlers
+  const handleToggleRowSelected = (rowIndex: number, checked: boolean) => {
+    setExtraction((prev) => {
+      if (!prev) return prev;
+      if (prev.tab === 'status') {
+        return {
+          ...prev,
+          rows: prev.rows.map((r) => (r.rowIndex === rowIndex ? { ...r, selected: checked } : r)),
+        };
+      }
+      return {
+        ...prev,
+        rows: prev.rows.map((r) => (r.rowIndex === rowIndex ? { ...r, selected: checked } : r)),
+      };
+    });
+  };
+
+  const handleSelectAllValid = () => {
+    setExtraction((prev) => {
+      if (!prev) return prev;
+      if (prev.tab === 'status') {
+        return {
+          ...prev,
+          rows: prev.rows.map((r) => ({ ...r, selected: !r.empty && !r.skipped && r.valid })),
+        };
+      }
+      return {
+        ...prev,
+        rows: prev.rows.map((r) => ({ ...r, selected: !r.empty && !r.skipped && r.valid })),
+      };
+    });
+  };
+
+  const handleSelectAllPopulated = (checked: boolean) => {
+    setExtraction((prev) => {
+      if (!prev) return prev;
+      if (prev.tab === 'status') {
+        return {
+          ...prev,
+          rows: prev.rows.map((r) => ({ ...r, selected: !r.empty && !r.skipped && checked })),
+        };
+      }
+      return {
+        ...prev,
+        rows: prev.rows.map((r) => ({ ...r, selected: !r.empty && !r.skipped && checked })),
+      };
+    });
+  };
+
+  const handleUpdateStatusRow = (rowIndex: number, patch: Partial<ExtractedStatusRow>) => {
+    setExtraction((prev) => {
+      if (!prev || prev.tab !== 'status') return prev;
+      return {
+        ...prev,
+        rows: prev.rows.map((r) =>
+          r.rowIndex === rowIndex ? revalidateStatusRow({ ...r, ...patch }) : r,
+        ),
+      };
+    });
+  };
+
+  const handleUpdateBasicStatsRow = (
+    rowIndex: number,
+    patch: Partial<Omit<ExtractedBasicStatsRow, 'stats'>> & {
+      statPatch?: { key: StatKey; value: number | null };
+    },
+  ) => {
+    setExtraction((prev) => {
+      if (!prev || prev.tab !== 'basic') return prev;
+      return {
+        ...prev,
+        rows: prev.rows.map((r) => {
+          if (r.rowIndex !== rowIndex) return r;
+          const { statPatch, ...rest } = patch;
+          const nextStats = statPatch
+            ? { ...r.stats, [statPatch.key]: statPatch.value }
+            : r.stats;
+          return revalidateBasicStatsRow({ ...r, ...rest, stats: nextStats });
+        }),
+      };
+    });
+  };
+
+  const handleMergeSelected = () => {
+    if (!extraction) return;
+    const mergedCount = commitBatchRows(extraction, false);
+    if (mergedCount === 0) {
+      showToast('Select at least one row with a Character Name to merge.', 'warn');
+      return;
+    }
+    showToast(
+      `Merged ${mergedCount} ${extraction.tab === 'status' ? 'Status' : 'Basic Stats'} row(s) into roster cache!`,
+      'success',
+    );
+  };
+
+  return (
+    <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+      {/* Left 7 Columns: Settings, Intake, Live Scroll Capture, Grid Preview & Inline Batch Staging */}
+      <section className="lg:col-span-7 flex flex-col gap-4">
+        {/* Compact Protagonist Bar */}
+        <div className="bg-[#102026] border border-[#243f49] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <label
+              htmlFor="protagonistNameInput"
+              className="font-semibold uppercase tracking-wider text-amber-300/90 text-[11px]"
+            >
+              Protagonist Name:
+            </label>
+            <input
+              id="protagonistNameInput"
+              type="text"
+              value={protagonistName}
+              onChange={(e) => onChangeProtagonistName(e.target.value)}
+              placeholder="e.g. Pikahu"
+              className="w-40 bg-[#0a1418] border border-[#274550] focus:border-amber-400 focus:outline-none rounded-lg px-2.5 py-1 text-white font-medium"
+            />
+            <span className="text-[11px] text-slate-400 hidden sm:inline">
+              Preserves your avatar name across Status &amp; Basic Stats
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-[11px] font-mono">
+            <span className="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300">
+              {completeUnits} complete
+            </span>
+            {partialUnits > 0 && (
+              <span className="px-2 py-0.5 rounded bg-amber-950/70 border border-amber-500/40 text-amber-300">
+                {partialUnits} partial
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Screenshot Dropzone (Paste / Drag / Browse) */}
+        <Dropzone onImageFile={handleImageFile} />
+
+        {/* Live Scroll Capture (Web Worker + Zero-Copy Frame Transfer) */}
+        <UnitListLiveCapturePanel
+          isLive={isLive}
+          liveStatusLabel={liveStatusLabel}
+          detectedTab={detectedTab}
+          autoScrollRecord={autoScrollRecord}
+          autoMerge={autoMerge}
+          strictRosterGuard={strictRosterGuard}
+          sessionStats={sessionStats}
+          videoRef={videoRef}
+          onStartCapture={() => void startScreenCapture()}
+          onCapturePageNow={handleCapturePageNow}
+          onResetSession={resetLiveSession}
+          onStopCapture={stopScreenCapture}
+          onToggleAutoScrollRecord={setAutoScrollRecord}
+          onToggleAutoMerge={setAutoMerge}
+          onToggleStrictRosterGuard={setStrictRosterGuard}
+        />
+
+        {/* Unit List Grid Preview & Calibration */}
+        <UnitListPreviewCard
+          previewCanvasRef={previewCanvasRef}
+          hasImage={hasImage}
+          resolutionText={resolutionText}
+          viewport={viewport}
+          vpClickStep={vpClickStep}
+          tabMode={tabMode}
+          detectedTab={detectedTab}
+          activeTab={activeTab}
+          showBoxes={showBoxes}
+          autoScan={autoScan}
+          isScanning={isScanning}
+          calibration={calib}
+          onAutoDetectVp={handleAutoDetectVp}
+          onStartManualVp={() => {
+            if (!hasImageRef.current) {
+              showToast('Load a Unit List screenshot or start screen share first.', 'warn');
+              return;
+            }
+            setVpClickStep(1);
+            setVpFirstPoint(null);
+          }}
+          onCancelManualVp={() => {
+            setVpClickStep(0);
+            setVpFirstPoint(null);
+          }}
+          onResetVp={handleResetVp}
+          onChangeTabMode={handleTabModeChange}
+          onToggleShowBoxes={setShowBoxes}
+          onToggleAutoScan={setAutoScan}
+          onRescan={() => void runStaticOrManualScan()}
+          onCanvasClick={handleCanvasClick}
+          onChangeCalibration={setCalib}
+          onResetCalibration={() => setCalib(DEFAULT_UL_CALIB)}
+        />
+
+        {/* Selected Row Preprocessed Crops Strip */}
+        <UnitListRowCropStrip
+          selectedRow={selectedRow}
+          crops={debugCrops}
+          onSelectRow={setSelectedRow}
+        />
+
+        {/* Inline-Editable Batch Staging Table */}
+        <UnitListBatchReviewCard
+          extraction={extraction}
+          roster={roster}
+          selectedRow={selectedRow}
+          scanStatusText={scanStatusText}
+          onSelectRow={setSelectedRow}
+          onToggleRowSelected={handleToggleRowSelected}
+          onSelectAllValid={handleSelectAllValid}
+          onSelectAllPopulated={handleSelectAllPopulated}
+          onUpdateStatusRow={handleUpdateStatusRow}
+          onUpdateBasicStatsRow={handleUpdateBasicStatsRow}
+          onMergeSelected={handleMergeSelected}
+          onDiscardBatch={() => {
+            setExtraction(null);
+            setScanStatusText('Cleared batch');
+          }}
+        />
+      </section>
+
+      {/* Right 5 Columns: Shared Cached Roster with Partial/Complete Filters */}
+      <section className="lg:col-span-5 flex flex-col gap-4">
+        <RosterPanel
+          roster={roster}
+          onEditUnit={onEditUnitInSingleView}
+          onRemoveUnit={onRemoveUnit}
+        />
+      </section>
+    </main>
+  );
+}

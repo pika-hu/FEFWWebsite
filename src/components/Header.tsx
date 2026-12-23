@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ImportMode } from '../types/unit';
 
 interface HeaderProps {
+  importMode: ImportMode;
+  onChangeImportMode: (mode: ImportMode) => void;
   onCopyJson: () => void;
   onExportJson: () => void;
   onClearCache: () => void;
 }
 
-export function Header({ onCopyJson, onExportJson, onClearCache }: HeaderProps) {
+export function Header({
+  importMode,
+  onChangeImportMode,
+  onCopyJson,
+  onExportJson,
+  onClearCache,
+}: HeaderProps) {
   const [clearArmed, setClearArmed] = useState(false);
   const timerRef = useRef<number | null>(null);
 
@@ -48,10 +57,53 @@ export function Header({ onCopyJson, onExportJson, onClearCache }: HeaderProps) 
               Fortune’s Weave — Unit Stat Extractor
             </h1>
             <p className="text-xs text-slate-400">
-              Supports both <span className="text-slate-200">View Status</span> &amp;{' '}
-              <span className="text-slate-200">Merge Causality</span> screens (16:9)
+              {importMode === 'view-status' ? (
+                <>
+                  Single-unit mode: <span className="text-slate-200">View Status</span> &amp;{' '}
+                  <span className="text-slate-200">Merge Causality</span> (16:9)
+                </>
+              ) : (
+                <>
+                  Multi-unit mode: <span className="text-slate-200">Unit List</span> (Status &amp;
+                  Basic Stats tabs, 16:9)
+                </>
+              )}
             </p>
           </div>
+        </div>
+
+        {/* Workspace Mode Toggle */}
+        <div
+          role="tablist"
+          aria-label="Import screen mode"
+          className="inline-flex items-center rounded-lg bg-[#0b161a] border border-[#243f49] p-1 gap-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={importMode === 'view-status'}
+            onClick={() => onChangeImportMode('view-status')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
+              importMode === 'view-status'
+                ? 'bg-amber-400 text-slate-950 shadow'
+                : 'text-slate-300 hover:text-white hover:bg-[#152931]'
+            }`}
+          >
+            View Status / Merge
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={importMode === 'unit-list'}
+            onClick={() => onChangeImportMode('unit-list')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
+              importMode === 'unit-list'
+                ? 'bg-amber-400 text-slate-950 shadow'
+                : 'text-slate-300 hover:text-white hover:bg-[#152931]'
+            }`}
+          >
+            Unit List
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
