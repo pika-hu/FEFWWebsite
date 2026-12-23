@@ -1,5 +1,6 @@
 import { STAT_KEYS, STORAGE_KEY } from '../data/rois';
 import type {
+  BoostedStatMap,
   ImportMode,
   MergeUnitResult,
   RosterCache,
@@ -37,12 +38,30 @@ export function isUnitComplete(unit: SavedUnit): boolean {
   return getUnitCompleteness(unit) === 'complete';
 }
 
+export function normalizeBoostedStats(raw?: BoostedStatMap): BoostedStatMap | undefined {
+  if (!raw) return undefined;
+  const cleaned: BoostedStatMap = {};
+  let anyStatBoosted = false;
+  for (const k of STAT_KEYS) {
+    if (raw[k]) {
+      cleaned[k] = true;
+      anyStatBoosted = true;
+    }
+  }
+  if (anyStatBoosted || raw.rating) {
+    cleaned.rating = true;
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
 export function normalizeSavedUnit(raw: SavedUnit): SavedUnit {
+  const rest = { ...raw } as SavedUnit & { mov?: unknown };
+  delete rest.mov;
   return {
-    ...raw,
+    ...rest,
+    boostedStats: normalizeBoostedStats(raw.boostedStats),
     hasStatus: hasUnitStatus(raw),
     hasBasicStats: hasUnitBasicStats(raw),
-    mov: raw.mov === undefined ? null : raw.mov,
     ratingVerified: Boolean(raw.ratingVerified),
   };
 }
@@ -120,8 +139,8 @@ function appendSource(existing: UnitSource[] | undefined, next: UnitSource | und
 }
 
 /**
- * Merges a Status section (class, lv, hp, optional mov) into the roster without
- * clobbering existing Basic Stats, Rating, or Mov.
+ * Merges a Status section (class, lv, hp) into the roster without
+ * clobbering existing Basic Stats or Rating.
  */
 export function mergeUnitStatus(
   roster: RosterCache,
@@ -143,7 +162,6 @@ export function mergeUnitStatus(
     class: patch.class.trim() || existing?.class || 'Unknown',
     lv: patch.lv,
     hp: patch.hp,
-    mov: patch.mov !== undefined && patch.mov !== null ? patch.mov : (existing?.mov ?? null),
     hasStatus: true,
     statusUpdatedAt: now,
     sources: appendSource(existing?.sources, patch.source ?? 'unit-list-status'),
@@ -165,7 +183,7 @@ export function mergeUnitStatus(
 
 /**
  * Merges a Basic Stats section (str..cha, rating, checksum) into the roster without
- * clobbering existing Status fields (class, lv, hp, mov).
+ * clobbering existing Status fields (class, lv, hp).
  */
 export function mergeUnitBasicStats(
   roster: RosterCache,
@@ -181,13 +199,12 @@ export function mergeUnitBasicStats(
     ...(existing || {
       name: canonicalName,
       hasStatus: false,
-      mov: null,
     }),
     name: canonicalName,
     rating: patch.rating,
     ratingVerified: patch.ratingVerified,
     stats: { ...patch.stats },
-    boostedStats: patch.boostedStats ? { ...patch.boostedStats } : existing?.boostedStats,
+    boostedStats: normalizeBoostedStats(patch.boostedStats),
     hasBasicStats: true,
     statsUpdatedAt: now,
     sources: appendSource(existing?.sources, patch.source ?? 'unit-list-stats'),
@@ -209,7 +226,7 @@ export function mergeUnitBasicStats(
 
 /**
  * Saves a complete unit (from View Status / Merge Causality / Manual Editor),
- * overwriting any existing entry for that character while preserving Mov if omitted.
+ * overwriting any existing entry for that character.
  */
 export function mergeUnitFull(
   roster: RosterCache,
@@ -226,14 +243,10 @@ export function mergeUnitFull(
     class: incoming.class || 'Unknown',
     lv: incoming.lv,
     hp: incoming.hp,
-    mov:
-      incoming.mov !== undefined && incoming.mov !== null
-        ? incoming.mov
-        : (existing?.mov ?? null),
     rating: incoming.rating,
     ratingVerified: incoming.ratingVerified,
     stats: incoming.stats,
-    boostedStats: incoming.boostedStats,
+    boostedStats: normalizeBoostedStats(incoming.boostedStats),
     hasStatus: hasUnitStatus(incoming),
     hasBasicStats: hasUnitBasicStats(incoming),
     statusUpdatedAt: now,
@@ -261,7 +274,6 @@ export function createEmptyUnitForm(): UnitFormState {
     class: '',
     lv: '',
     hp: '',
-    mov: '',
     rating: '',
     str: '',
     mag: '',
@@ -280,7 +292,6 @@ export function unitToFormState(unit: SavedUnit): UnitFormState {
     class: unit.class ?? '',
     lv: unit.lv !== undefined ? String(unit.lv) : '',
     hp: unit.hp !== undefined ? String(unit.hp) : '',
-    mov: unit.mov !== undefined && unit.mov !== null ? String(unit.mov) : '',
     rating: unit.rating !== undefined ? String(unit.rating) : '',
     str: unit.stats ? String(unit.stats.str) : '',
     mag: unit.stats ? String(unit.stats.mag) : '',
@@ -306,14 +317,13 @@ export function computeChecksum(form: UnitFormState): {
 export function formStateToSavedUnit(
   form: UnitFormState,
   source: UnitSource = 'view-status',
+  boostedStats?: BoostedStatMap,
 ): SavedUnit {
   const now = new Date().toISOString();
   const name = form.name.trim();
   const unitClass = form.class.trim() || 'Unknown';
   const lv = parseInt(form.lv, 10) || 1;
   const hp = parseInt(form.hp, 10) || 0;
-  const parsedMov = parseInt(form.mov, 10);
-  const mov = Number.isNaN(parsedMov) ? null : parsedMov;
   const rating = parseInt(form.rating, 10) || 0;
 
   const stats = {} as UnitStats;
@@ -328,10 +338,10 @@ export function formStateToSavedUnit(
     class: unitClass,
     lv,
     hp,
-    mov,
     rating,
     ratingVerified: rating > 0 && statSum === rating,
     stats,
+    boostedStats: normalizeBoostedStats(boostedStats),
     hasStatus: true,
     hasBasicStats: true,
     statusUpdatedAt: now,

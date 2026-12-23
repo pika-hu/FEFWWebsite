@@ -121,7 +121,6 @@ export async function extractUnitStats(
     class: '',
     lv: '',
     hp: '',
-    mov: '',
     rating: '',
     str: '',
     mag: '',

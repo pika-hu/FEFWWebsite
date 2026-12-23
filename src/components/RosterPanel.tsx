@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { STAT_KEYS, STAT_LABELS } from '../data/rois';
 import {
   getUnitCompleteness,
@@ -23,9 +23,17 @@ export function RosterPanel({ roster, onEditUnit, onRemoveUnit }: RosterPanelPro
   const incompleteCount = allUnits.filter((u) => !isUnitComplete(u)).length;
   const completeCount = allUnits.length - incompleteCount;
 
+  useEffect(() => {
+    if (incompleteCount === 0 && filter !== 'all') {
+      setFilter('all');
+    }
+  }, [incompleteCount, filter]);
+
+  const activeFilter: RosterFilter = incompleteCount === 0 ? 'all' : filter;
+
   const filteredUnits = allUnits.filter((u) => {
-    if (filter === 'complete') return isUnitComplete(u);
-    if (filter === 'incomplete') return !isUnitComplete(u);
+    if (activeFilter === 'complete') return isUnitComplete(u);
+    if (activeFilter === 'incomplete') return !isUnitComplete(u);
     return true;
   });
 
@@ -122,9 +130,6 @@ export function RosterPanel({ roster, onEditUnit, onRemoveUnit }: RosterPanelPro
                       <div className="text-[11px] text-slate-400 mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5">
                         <span className={statusPresent ? 'text-emerald-300' : 'text-slate-500'}>
                           HP {statusPresent && u.hp !== undefined ? u.hp : '—'}
-                        </span>
-                        <span className={u.mov !== null && u.mov !== undefined ? 'text-sky-300' : 'text-slate-500'}>
-                          Mov {u.mov !== null && u.mov !== undefined ? u.mov : '—'}
                         </span>
                         {statsPresent && u.rating !== undefined ? (
                           <span className={u.ratingVerified ? 'text-amber-300' : 'text-amber-500'}>

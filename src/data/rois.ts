@@ -47,7 +47,6 @@ export const BASE_ROIS: Record<RoiKey, RoiDef> = {
   name:   { x: 0.079, y: 0.167, w: 0.145, h: 0.042, kind: 'text', color: '#38bdf8', label: 'Name' },
   lv:     { x: 0.109, y: 0.218, w: 0.042, h: 0.040, kind: 'num',  color: '#facc15', label: 'Lv' },
   hp:     { x: 0.109, y: 0.265, w: 0.042, h: 0.040, kind: 'num',  color: '#4ade80', label: 'HP' },
-  mov:    { x: 0.109, y: 0.312, w: 0.042, h: 0.040, kind: 'num',  color: '#2dd4bf', label: 'Mov' },
   // Class text sits between the left class sprite icon (~0.109) and right movement/weapon icon (~0.226)
   class:  { x: 0.112, y: 0.398, w: 0.115, h: 0.036, kind: 'text', color: '#c084fc', label: 'Class' },
 

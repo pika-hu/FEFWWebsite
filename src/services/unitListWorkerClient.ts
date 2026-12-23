@@ -192,6 +192,12 @@ export class UnitListVisionClient {
     this.worker.postMessage(msg);
   }
 
+  updateTemplates(templates: DigitTemplateBank): void {
+    if (!this.worker) return;
+    const msg: WorkerInboundMessage = { type: 'init', templates };
+    this.worker.postMessage(msg);
+  }
+
   bindPortraits(bindings: { sig: Uint8Array; name: string; tab: UnitListTab }[]): void {
     if (!this.worker || bindings.length === 0) return;
     const msg: WorkerInboundMessage = { type: 'bind-portraits', bindings };

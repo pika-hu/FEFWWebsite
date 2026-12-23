@@ -1,10 +1,12 @@
 import { SOURCE_HEIGHT, SOURCE_WIDTH } from '../data/rois';
 import {
+  UNIT_LIST_BASIC_COLS,
   UNIT_LIST_NAME_COL,
   UNIT_LIST_ROW_COUNT,
   UNIT_LIST_ROW_HEIGHT,
   UNIT_LIST_ROW_PITCH_Y,
   UNIT_LIST_ROW_START_Y,
+  UNIT_LIST_STATUS_COLS,
   UNIT_LIST_TAB_BORDER_YS,
   UNIT_LIST_TAB_PILLS,
   UNIT_LIST_TABLE_LEFT,
@@ -16,8 +18,14 @@ import {
   type UnitListColumnDef,
   type UnitListTab,
 } from '../data/unitListLayout';
-import type { CalibrationSettings, ViewportRect } from '../types/unit';
-import { segmentGlyphsFromPatch } from './digitTemplates';
+import type {
+  CalibrationSettings,
+  DigitTemplateBank,
+  StatKey,
+  ViewportRect,
+} from '../types/unit';
+import { glyphBoxToNormalizedVec, segmentGlyphsFromPatch } from './digitTemplates';
+import type { UnitListExtractionResult } from './unitListOcr';
 
 export interface UnitListCellRect {
   x: number;
@@ -380,6 +388,69 @@ export function buildUnitListRowDebugCrops(
       strippedIndicatorCount: res.strippedIndicatorCount,
     };
   });
+}
+
+/**
+ * Extracts custom digit template overrides (0-9) from cleanly segmented rows
+ * in the current Unit List extraction (with yellow ▲ indicators stripped).
+ */
+export function autoExtractTemplatesFromUnitList(
+  sourceCanvas: HTMLCanvasElement,
+  extraction: UnitListExtractionResult,
+  viewport: ViewportRect,
+  calibration: Pick<CalibrationSettings, 'offsetX' | 'offsetY'>,
+  contrastDelta: number,
+  existingOverrides: DigitTemplateBank,
+): { nextOverrides: DigitTemplateBank; capturedCount: number } {
+  const nextOverrides: DigitTemplateBank = { ...existingOverrides };
+  let capturedCount = 0;
+
+  const harvestCell = (col: UnitListColumnDef, rowIndex: number, rawVal: number | null) => {
+    if (rawVal === null || Number.isNaN(rawVal)) return;
+    const valStr = String(rawVal).replace(/\D/g, '');
+    if (!valStr) return;
+
+    const { canvas } = buildAdaptiveCellPatch(
+      sourceCanvas,
+      getUnitListCellRect(col, rowIndex, viewport, calibration),
+      { contrastDelta, stripSuperscripts: true },
+    );
+    const boxes = segmentGlyphsFromPatch(canvas);
+    if (boxes.length !== valStr.length) return;
+
+    for (let i = 0; i < valStr.length; i++) {
+      const digit = valStr[i];
+      if (!nextOverrides[digit]) {
+        const { dataUrl } = glyphBoxToNormalizedVec(canvas, boxes[i]);
+        if (dataUrl) {
+          nextOverrides[digit] = dataUrl;
+          capturedCount++;
+        }
+      }
+    }
+  };
+
+  if (extraction.tab === 'status') {
+    const hpCol = UNIT_LIST_STATUS_COLS[2];
+    const lvCol = UNIT_LIST_STATUS_COLS[3];
+    for (const row of extraction.rows) {
+      if (row.empty || row.skipped) continue;
+      harvestCell(hpCol, row.rowIndex, row.hp);
+      harvestCell(lvCol, row.rowIndex, row.lv);
+    }
+  } else {
+    const statCols = UNIT_LIST_BASIC_COLS.slice(1);
+    for (const row of extraction.rows) {
+      if (row.empty || row.skipped) continue;
+      for (const col of statCols) {
+        const key = col.key as StatKey | 'rating';
+        const val = key === 'rating' ? row.rating : row.stats[key];
+        harvestCell(col, row.rowIndex, val);
+      }
+    }
+  }
+
+  return { nextOverrides, capturedCount };
 }
 
 export function renderUnitListOverlay(

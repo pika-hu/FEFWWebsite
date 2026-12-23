@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_CALIBRATION, FULL_VIEWPORT } from '../data/rois';
+import { DEFAULT_CALIBRATION, FULL_VIEWPORT, STAT_KEYS } from '../data/rois';
 import {
   autoExtractTemplatesFromImage,
   copyTemplatesJson,
@@ -26,11 +26,13 @@ import {
 } from '../services/rosterStore';
 import { detectActiveViewport, loadSavedViewport, persistViewport } from '../services/viewport';
 import type {
+  BoostedStatMap,
   CalibrationSettings,
   DigitTemplateBank,
   OcrBadgeState,
   RosterCache,
   SavedUnit,
+  StatKey,
   ToastTone,
   UnitFormState,
   ViewportRect,
@@ -93,6 +95,7 @@ export function ViewStatusWorkspace({
 
   // Extracted unit form state
   const [unitForm, setUnitForm] = useState<UnitFormState>(() => createEmptyUnitForm());
+  const [boostedStats, setBoostedStats] = useState<BoostedStatMap>({});
   const [hasEditedOrScanned, setHasEditedOrScanned] = useState(false);
   const [ocrBadge, setOcrBadge] = useState<OcrBadgeState>({ label: 'Ready', tone: 'idle' });
 
@@ -142,6 +145,7 @@ export function ViewStatusWorkspace({
     if (!pendingEditUnit) return;
     setHasEditedOrScanned(true);
     setUnitForm(unitToFormState(pendingEditUnit));
+    setBoostedStats(pendingEditUnit.boostedStats ? { ...pendingEditUnit.boostedStats } : {});
     showToast(`Loaded ${pendingEditUnit.name} into editor.`, 'info');
     onConsumedPendingEditUnit();
   }, [pendingEditUnit, onConsumedPendingEditUnit, showToast]);
@@ -217,6 +221,7 @@ export function ViewStatusWorkspace({
     isScanningRef.current = true;
     setIsScanning(true);
     setHasEditedOrScanned(true);
+    setBoostedStats({});
     setOcrBadge({ label: 'Loading OCR...', tone: 'working' });
 
     try {
@@ -482,13 +487,31 @@ export function ViewStatusWorkspace({
     setUnitForm((prev) => ({ ...prev, [key]: value }));
   }, []);
 
+  const handleToggleBoostedStat = useCallback((key: StatKey) => {
+    setHasEditedOrScanned(true);
+    setBoostedStats((prev) => {
+      const next: BoostedStatMap = { ...prev };
+      if (next[key]) {
+        delete next[key];
+      } else {
+        next[key] = true;
+      }
+      if (STAT_KEYS.some((k) => Boolean(next[k]))) {
+        next.rating = true;
+      } else {
+        delete next.rating;
+      }
+      return next;
+    });
+  }, []);
+
   const handleSaveUnit = useCallback(() => {
     const name = unitForm.name.trim();
     if (!name) {
       showToast('Please enter a Character Name before saving.', 'warn');
       return;
     }
-    const incoming = formStateToSavedUnit(unitForm, 'manual');
+    const incoming = formStateToSavedUnit(unitForm, 'manual', boostedStats);
     const result = mergeUnitFull(rosterRef.current, incoming);
     rosterRef.current = result.roster;
     onUpdateRoster(result.roster);
@@ -496,12 +519,13 @@ export function ViewStatusWorkspace({
       `Saved ${result.unit.name} (${result.unit.class}, Lv.${result.unit.lv}) to localStorage.`,
       'success',
     );
-  }, [onUpdateRoster, showToast, unitForm]);
+  }, [boostedStats, onUpdateRoster, showToast, unitForm]);
 
   const handleEditUnit = useCallback(
     (unit: SavedUnit) => {
       setHasEditedOrScanned(true);
       setUnitForm(unitToFormState(unit));
+      setBoostedStats(unit.boostedStats ? { ...unit.boostedStats } : {});
       showToast(`Loaded ${unit.name} into editor.`, 'info');
     },
     [showToast],
@@ -624,9 +648,11 @@ export function ViewStatusWorkspace({
       <section className="lg:col-span-5 flex flex-col gap-4">
         <UnitEditorCard
           form={unitForm}
+          boostedStats={boostedStats}
           ocrBadge={ocrBadge}
           hasEditedOrScanned={hasEditedOrScanned}
           onFieldChange={handleFieldChange}
+          onToggleBoostedStat={handleToggleBoostedStat}
           onSubmit={handleSaveUnit}
         />
 

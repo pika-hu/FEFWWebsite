@@ -9,13 +9,15 @@ import {
   type UnitListTab,
 } from '../data/unitListLayout';
 import {
+  copyTemplatesJson,
+  downloadTemplatesJson,
   getEffectiveDigitTemplates,
   loadCustomDigitOverrides,
+  saveCustomDigitOverrides,
 } from '../services/digitTemplates';
 import { drawNormalizedSource } from '../services/imagePrep';
 import { warmupAlphaOcrScheduler } from '../services/ocr';
 import {
-  isUnitComplete,
   mergeUnitBasicStats,
   mergeUnitStatus,
 } from '../services/rosterStore';
@@ -28,6 +30,7 @@ import {
   type UnitListExtractionResult,
 } from '../services/unitListOcr';
 import {
+  autoExtractTemplatesFromUnitList,
   buildUnitListRowDebugCrops,
   renderUnitListOverlay,
   type RowOverlayStatus,
@@ -43,7 +46,15 @@ import {
   loadSavedViewport,
   persistViewport,
 } from '../services/viewport';
-import type { RosterCache, SavedUnit, StatKey, ToastTone, ViewportRect } from '../types/unit';
+import type {
+  DigitTemplateBank,
+  RosterCache,
+  SavedUnit,
+  StatKey,
+  ToastTone,
+  ViewportRect,
+} from '../types/unit';
+import { DigitTemplateBankCard } from './DigitTemplateBankCard';
 import { Dropzone } from './Dropzone';
 import { RosterPanel } from './RosterPanel';
 import { UnitListBatchReviewCard } from './UnitListBatchReviewCard';
@@ -86,16 +97,16 @@ export function UnitListWorkspace({
   onRemoveUnit,
   showToast,
 }: UnitListWorkspaceProps) {
-  const allUnits = Object.values(roster);
-  const completeUnits = allUnits.filter(isUnitComplete).length;
-  const partialUnits = allUnits.length - completeUnits;
-
-  // Shared viewport & digit templates (reuses the built-in 0-9 bank)
+  // Shared viewport & digit templates (reuses the built-in 0-9 bank + optional local overrides)
   const [viewport, setViewport] = useState<ViewportRect>(() => loadSavedViewport());
-  const digitTemplates = useMemo(
-    () => getEffectiveDigitTemplates(loadCustomDigitOverrides()),
-    [],
+  const [customDigitOverrides, setCustomDigitOverrides] = useState<DigitTemplateBank>(() =>
+    loadCustomDigitOverrides(),
   );
+  const digitTemplates = useMemo(
+    () => getEffectiveDigitTemplates(customDigitOverrides),
+    [customDigitOverrides],
+  );
+  const [useTemplateMatch, setUseTemplateMatch] = useState(true);
 
   // Unit List UI & calibration state
   const [tabMode, setTabMode] = useState<TabSelectionMode>('auto');
@@ -153,6 +164,9 @@ export function UnitListWorkspace({
   const vpFirstPointRef = useRef(vpFirstPoint);
   const rosterRef = useRef(roster);
   const protagonistNameRef = useRef(protagonistName);
+  const digitTemplatesRef = useRef(digitTemplates);
+  const customDigitOverridesRef = useRef(customDigitOverrides);
+  const useTemplateMatchRef = useRef(useTemplateMatch);
 
   viewportRef.current = viewport;
   calibRef.current = calib;
@@ -167,6 +181,9 @@ export function UnitListWorkspace({
   vpFirstPointRef.current = vpFirstPoint;
   rosterRef.current = roster;
   protagonistNameRef.current = protagonistName;
+  digitTemplatesRef.current = digitTemplates;
+  customDigitOverridesRef.current = customDigitOverrides;
+  useTemplateMatchRef.current = useTemplateMatch;
 
   const getSourceCanvas = useCallback(() => {
     if (!sourceCanvasRef.current) {
@@ -390,7 +407,7 @@ export function UnitListWorkspace({
 
       try {
         const client = getVisionClient();
-        await client.init(digitTemplates);
+        await client.init(digitTemplatesRef.current);
         // Freeze current sourceCanvas as an immutable ImageBitmap for zero-copy worker transfer
         const frozenBitmap = await createImageBitmap(getSourceCanvas());
         const outcome = await client.processFrame({
@@ -401,7 +418,7 @@ export function UnitListWorkspace({
           offsetY: calibRef.current.offsetY,
           contrastDelta: calibRef.current.contrastDelta,
           forceCapture: true,
-          useTemplates: true,
+          useTemplates: useTemplateMatchRef.current,
           strictRosterGuard: strictRosterGuardRef.current,
           nameOptions: {
             cachedNames: Object.keys(rosterRef.current),
@@ -480,7 +497,7 @@ export function UnitListWorkspace({
           },
           audio: false,
         }),
-        client.init(digitTemplates),
+        client.init(digitTemplatesRef.current),
         warmupAlphaOcrScheduler(),
       ]);
 
@@ -553,7 +570,7 @@ export function UnitListWorkspace({
               offsetY: calibRef.current.offsetY,
               contrastDelta: calibRef.current.contrastDelta,
               forceCapture: false,
-              useTemplates: true,
+              useTemplates: useTemplateMatchRef.current,
               strictRosterGuard: strictRosterGuardRef.current,
               nameOptions: {
                 cachedNames: Object.keys(rosterRef.current),
@@ -801,41 +818,98 @@ export function UnitListWorkspace({
     );
   };
 
+  // Digit template bank actions (shared localStorage + synced to running Vision Worker)
+  const handleAutoExtractTemplates = useCallback(() => {
+    if (!hasImageRef.current || !extraction) {
+      showToast('Scan a Unit List screenshot first so verified digits can be extracted.', 'warn');
+      return;
+    }
+
+    const { nextOverrides, capturedCount } = autoExtractTemplatesFromUnitList(
+      getSourceCanvas(),
+      extraction,
+      viewportRef.current,
+      calibRef.current,
+      calibRef.current.contrastDelta,
+      customDigitOverridesRef.current,
+    );
+
+    customDigitOverridesRef.current = nextOverrides;
+    setCustomDigitOverrides(nextOverrides);
+    saveCustomDigitOverrides(nextOverrides);
+
+    const nextEffective = getEffectiveDigitTemplates(nextOverrides);
+    digitTemplatesRef.current = nextEffective;
+    visionClientRef.current?.updateTemplates(nextEffective);
+
+    if (capturedCount > 0) {
+      showToast(`Saved ${capturedCount} custom digit override(s) from Unit List!`, 'success');
+    } else {
+      showToast(
+        'No new custom overrides captured. All visible digits may already have custom overrides.',
+        'info',
+      );
+    }
+  }, [extraction, getSourceCanvas, showToast]);
+
+  const handleCopyTemplatesJson = useCallback(async () => {
+    const ok = await copyTemplatesJson(digitTemplatesRef.current);
+    if (ok) {
+      showToast('Copied Digit Template Bank JSON to clipboard.', 'success');
+    } else {
+      showToast('Unable to copy template JSON automatically.', 'warn');
+    }
+  }, [showToast]);
+
+  const handleDownloadTemplatesJson = useCallback(() => {
+    downloadTemplatesJson(digitTemplatesRef.current);
+    showToast(
+      'Downloaded digits.json — replace src/templates/digits.json to update defaults.',
+      'success',
+    );
+  }, [showToast]);
+
+  const handleResetTemplatesToDefaults = useCallback(() => {
+    const hadCustom = Object.keys(customDigitOverridesRef.current).length > 0;
+    customDigitOverridesRef.current = {};
+    setCustomDigitOverrides({});
+    saveCustomDigitOverrides({});
+
+    const nextEffective = getEffectiveDigitTemplates({});
+    digitTemplatesRef.current = nextEffective;
+    visionClientRef.current?.updateTemplates(nextEffective);
+
+    showToast(
+      hadCustom
+        ? 'Reset digit templates back to built-in defaults.'
+        : 'Already using built-in default templates.',
+      'info',
+    );
+  }, [showToast]);
+
   return (
     <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* Left 7 Columns: Settings, Intake, Live Scroll Capture, Grid Preview & Inline Batch Staging */}
+      {/* Left 7 Columns: Settings, Intake, Live Scroll Capture, Grid Preview & Row Crops */}
       <section className="lg:col-span-7 flex flex-col gap-4">
         {/* Compact Protagonist Bar */}
-        <div className="bg-[#102026] border border-[#243f49] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            <label
-              htmlFor="protagonistNameInput"
-              className="font-semibold uppercase tracking-wider text-amber-300/90 text-[11px]"
-            >
-              Protagonist Name:
-            </label>
-            <input
-              id="protagonistNameInput"
-              type="text"
-              value={protagonistName}
-              onChange={(e) => onChangeProtagonistName(e.target.value)}
-              placeholder="e.g. Pikahu"
-              className="w-40 bg-[#0a1418] border border-[#274550] focus:border-amber-400 focus:outline-none rounded-lg px-2.5 py-1 text-white font-medium"
-            />
-            <span className="text-[11px] text-slate-400 hidden sm:inline">
-              Preserves your avatar name across Status &amp; Basic Stats
-            </span>
-          </div>
-          <div className="flex items-center gap-2 text-[11px] font-mono">
-            <span className="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300">
-              {completeUnits} complete
-            </span>
-            {partialUnits > 0 && (
-              <span className="px-2 py-0.5 rounded bg-amber-950/70 border border-amber-500/40 text-amber-300">
-                {partialUnits} partial
-              </span>
-            )}
-          </div>
+        <div className="bg-[#102026] border border-[#243f49] rounded-xl px-4 py-3 flex flex-wrap items-center gap-2.5 text-xs">
+          <label
+            htmlFor="protagonistNameInput"
+            className="font-semibold uppercase tracking-wider text-amber-300/90 text-[11px]"
+          >
+            Protagonist Name:
+          </label>
+          <input
+            id="protagonistNameInput"
+            type="text"
+            value={protagonistName}
+            onChange={(e) => onChangeProtagonistName(e.target.value)}
+            placeholder="e.g. Pikahu"
+            className="w-40 bg-[#0a1418] border border-[#274550] focus:border-amber-400 focus:outline-none rounded-lg px-2.5 py-1 text-white font-medium"
+          />
+          <span className="text-[11px] text-slate-400">
+            Preserves your avatar name across Status &amp; Basic Stats
+          </span>
         </div>
 
         {/* Screenshot Dropzone (Paste / Drag / Browse) */}
@@ -904,7 +978,21 @@ export function UnitListWorkspace({
           onSelectRow={setSelectedRow}
         />
 
-        {/* Inline-Editable Batch Staging Table */}
+        {/* Shared Digit Template Bank (0-9) */}
+        <DigitTemplateBankCard
+          templates={digitTemplates}
+          customOverrides={customDigitOverrides}
+          useTemplateMatch={useTemplateMatch}
+          onToggleUseTemplateMatch={setUseTemplateMatch}
+          onAutoExtract={handleAutoExtractTemplates}
+          onCopyJson={() => void handleCopyTemplatesJson()}
+          onDownloadJson={handleDownloadTemplatesJson}
+          onResetToDefaults={handleResetTemplatesToDefaults}
+        />
+      </section>
+
+      {/* Right 5 Columns: Batch Staging Table & Shared Cached Roster */}
+      <section className="lg:col-span-5 flex flex-col gap-4">
         <UnitListBatchReviewCard
           extraction={extraction}
           roster={roster}
@@ -922,10 +1010,7 @@ export function UnitListWorkspace({
             setScanStatusText('Cleared batch');
           }}
         />
-      </section>
 
-      {/* Right 5 Columns: Shared Cached Roster with Partial/Complete Filters */}
-      <section className="lg:col-span-5 flex flex-col gap-4">
         <RosterPanel
           roster={roster}
           onEditUnit={onEditUnitInSingleView}

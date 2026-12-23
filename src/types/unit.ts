@@ -4,7 +4,6 @@ export type RoiKey =
   | 'name'
   | 'lv'
   | 'hp'
-  | 'mov'
   | 'class'
   | 'rating'
   | StatKey;
@@ -51,7 +50,6 @@ export interface SavedUnit {
   class?: string;
   lv?: number;
   hp?: number;
-  mov?: number | null;
   rating?: number;
   ratingVerified: boolean;
   stats?: UnitStats;
@@ -69,7 +67,6 @@ export interface UnitStatusPatch {
   class: string;
   lv: number;
   hp: number;
-  mov?: number | null;
   source?: UnitSource;
 }
 
@@ -96,7 +93,6 @@ export interface UnitFormState {
   class: string;
   lv: string;
   hp: string;
-  mov: string;
   rating: string;
   str: string;
   mag: string;
