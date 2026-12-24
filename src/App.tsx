@@ -8,9 +8,11 @@ import {
   clearRosterCache,
   copyRosterJson,
   downloadRosterJson,
+  loadAllowDuplicates,
   loadImportMode,
   loadProtagonistName,
   readRosterCache,
+  saveAllowDuplicates,
   saveImportMode,
   saveProtagonistName,
   writeRosterCache,
@@ -24,7 +26,13 @@ export function App() {
   const [importMode, setImportMode] = useState<ImportMode>(() => loadImportMode());
   const [roster, setRoster] = useState<RosterCache>(() => readRosterCache());
   const [protagonistName, setProtagonistName] = useState<string>(() => loadProtagonistName());
-  const [pendingEditUnit, setPendingEditUnit] = useState<SavedUnit | null>(null);
+  const [autoSaveVerified, setAutoSaveVerified] = useState(true);
+  const [strictRosterGuard, setStrictRosterGuard] = useState(true);
+  const [allowDuplicates, setAllowDuplicates] = useState<boolean>(() => loadAllowDuplicates());
+  const [pendingEditEntry, setPendingEditEntry] = useState<{
+    unit: SavedUnit;
+    entryKey: string;
+  } | null>(null);
 
   const rosterRef = useRef(roster);
   rosterRef.current = roster;
@@ -39,6 +47,11 @@ export function App() {
     saveProtagonistName(name);
   }, []);
 
+  const handleToggleAllowDuplicates = useCallback((allow: boolean) => {
+    setAllowDuplicates(allow);
+    saveAllowDuplicates(allow);
+  }, []);
+
   const handleUpdateRoster = useCallback((next: RosterCache) => {
     rosterRef.current = next;
     setRoster(next);
@@ -46,17 +59,18 @@ export function App() {
   }, []);
 
   const handleRemoveUnit = useCallback(
-    (name: string) => {
+    (entryKey: string) => {
       const next = { ...rosterRef.current };
-      delete next[name];
+      const label = next[entryKey]?.name || entryKey;
+      delete next[entryKey];
       handleUpdateRoster(next);
-      showToast(`Removed ${name} from cache.`, 'info');
+      showToast(`Removed ${label} from cache.`, 'info');
     },
     [handleUpdateRoster, showToast],
   );
 
-  const handleEditUnitFromUnitList = useCallback((unit: SavedUnit) => {
-    setPendingEditUnit(unit);
+  const handleEditUnitFromUnitList = useCallback((unit: SavedUnit, entryKey: string) => {
+    setPendingEditEntry({ unit, entryKey });
     setImportMode('view-status');
     saveImportMode('view-status');
   }, []);
@@ -88,9 +102,6 @@ export function App() {
       <Header
         importMode={importMode}
         onChangeImportMode={handleChangeImportMode}
-        onCopyJson={() => void handleCopyJson()}
-        onExportJson={handleExportJson}
-        onClearCache={handleClearCache}
       />
 
       <ToastContainer toasts={toasts} />
@@ -99,20 +110,39 @@ export function App() {
         <ViewStatusWorkspace
           roster={roster}
           protagonistName={protagonistName}
-          pendingEditUnit={pendingEditUnit}
-          onConsumedPendingEditUnit={() => setPendingEditUnit(null)}
+          autoSaveVerified={autoSaveVerified}
+          strictRosterGuard={strictRosterGuard}
+          allowDuplicates={allowDuplicates}
+          pendingEditEntry={pendingEditEntry}
+          onChangeProtagonistName={handleChangeProtagonistName}
+          onToggleAutoSaveVerified={setAutoSaveVerified}
+          onToggleStrictRosterGuard={setStrictRosterGuard}
+          onToggleAllowDuplicates={handleToggleAllowDuplicates}
+          onConsumedPendingEditEntry={() => setPendingEditEntry(null)}
           onUpdateRoster={handleUpdateRoster}
           onRemoveUnit={handleRemoveUnit}
+          onCopyJson={() => void handleCopyJson()}
+          onExportJson={handleExportJson}
+          onClearCache={handleClearCache}
           showToast={showToast}
         />
       ) : (
         <UnitListWorkspace
           roster={roster}
           protagonistName={protagonistName}
+          autoSaveVerified={autoSaveVerified}
+          strictRosterGuard={strictRosterGuard}
+          allowDuplicates={allowDuplicates}
           onChangeProtagonistName={handleChangeProtagonistName}
+          onToggleAutoSaveVerified={setAutoSaveVerified}
+          onToggleStrictRosterGuard={setStrictRosterGuard}
+          onToggleAllowDuplicates={handleToggleAllowDuplicates}
           onUpdateRoster={handleUpdateRoster}
           onEditUnitInSingleView={handleEditUnitFromUnitList}
           onRemoveUnit={handleRemoveUnit}
+          onCopyJson={() => void handleCopyJson()}
+          onExportJson={handleExportJson}
+          onClearCache={handleClearCache}
           showToast={showToast}
         />
       )}

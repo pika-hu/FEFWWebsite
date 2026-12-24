@@ -1,14 +1,15 @@
-import { BASE_ROIS } from '../data/rois';
+import { getSingleUnitRois } from '../data/rois';
 import defaultDigitTemplatesJson from '../templates/digits.json';
 import type {
   CalibrationSettings,
   DigitTemplateBank,
   RoiDef,
   RoiKey,
+  SingleUnitLayout,
   UnitFormState,
   ViewportRect,
 } from '../types/unit';
-import { buildPreprocessedPatch, getAdjustedRoi } from './imagePrep';
+import { buildSingleUnitPatch, getAdjustedRoi } from './imagePrep';
 
 export const TPL_STORAGE_KEY = 'fe_fortunes_weave_digit_templates_v1';
 
@@ -304,18 +305,22 @@ export function autoExtractTemplatesFromImage(
   calibration: CalibrationSettings,
   form: UnitFormState,
   existingOverrides: DigitTemplateBank,
+  layout: SingleUnitLayout = 'view-status',
 ): { nextOverrides: DigitTemplateBank; capturedCount: number } {
   const nextOverrides: DigitTemplateBank = { ...existingOverrides };
   let capturedCount = 0;
+  const rois = getSingleUnitRois(layout);
 
-  for (const [key, baseRoi] of Object.entries(BASE_ROIS) as [RoiKey, RoiDef][]) {
+  for (const [key, baseRoi] of Object.entries(rois) as [RoiKey, RoiDef][]) {
     if (baseRoi.kind !== 'num') continue;
     const valStr = String(form[key] || '').replace(/\D/g, '');
     if (!valStr) continue;
 
-    const patch = buildPreprocessedPatch(
+    const { canvas: patch } = buildSingleUnitPatch(
       sourceCanvas,
       getAdjustedRoi(baseRoi, viewport, calibration),
+      key,
+      layout,
       calibration.threshold,
     );
     const boxes = segmentGlyphsFromPatch(patch);

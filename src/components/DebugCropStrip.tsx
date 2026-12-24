@@ -23,10 +23,20 @@ export function DebugCropStrip({ crops }: DebugCropStripProps) {
           crops.map((crop) => (
             <div
               key={crop.key}
-              className="flex flex-col items-center bg-[#0b161a] px-2 py-1 rounded border border-[#1d353e]"
+              className={`flex flex-col items-center bg-[#0b161a] px-2 py-1 rounded border ${
+                crop.isBoosted ? 'border-amber-500/60' : 'border-[#1d353e]'
+              }`}
             >
-              <span className="text-[10px] font-medium mb-1" style={{ color: crop.color }}>
+              <span
+                className="text-[10px] font-medium mb-1 flex items-center gap-1"
+                style={{ color: crop.color }}
+              >
                 {crop.label}
+                {crop.isBoosted && (
+                  <span className="text-amber-300 font-bold" title="Boosted stat detected">
+                    ▲
+                  </span>
+                )}
               </span>
               <img
                 src={crop.dataUrl}

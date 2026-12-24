@@ -1,11 +1,24 @@
-import { BASE_ROIS, SOURCE_HEIGHT, SOURCE_WIDTH } from '../data/rois';
-import type { CalibrationSettings, RoiDef, RoiKey, ViewportRect } from '../types/unit';
+import { getSingleUnitRois, SOURCE_HEIGHT, SOURCE_WIDTH } from '../data/rois';
+import type {
+  CalibrationSettings,
+  RoiDef,
+  RoiKey,
+  SingleUnitLayout,
+  ViewportRect,
+} from '../types/unit';
 
 export interface DebugCropItem {
   key: RoiKey;
   label: string;
   color: string;
   dataUrl: string;
+  isBoosted?: boolean;
+}
+
+export interface SingleUnitPatchResult {
+  canvas: HTMLCanvasElement;
+  isBoosted: boolean;
+  strippedIndicatorCount: number;
 }
 
 export function getAdjustedRoi(
@@ -81,6 +94,7 @@ export function renderOverlayToCanvas(
   calibration: CalibrationSettings,
   showBoxes: boolean,
   vpFirstPoint: { x: number; y: number } | null,
+  layout: SingleUnitLayout = 'view-status',
 ): void {
   const ctx = previewCanvas.getContext('2d');
   if (!ctx) return;
@@ -115,7 +129,8 @@ export function renderOverlayToCanvas(
   ctx.lineWidth = 3;
   ctx.font = 'bold 18px Inter, sans-serif';
 
-  for (const baseRoi of Object.values(BASE_ROIS)) {
+  const rois = getSingleUnitRois(layout);
+  for (const baseRoi of Object.values(rois)) {
     const roi = getAdjustedRoi(baseRoi, viewport, calibration);
     const rx = Math.round(roi.x * SOURCE_WIDTH);
     const ry = Math.round(roi.y * SOURCE_HEIGHT);
@@ -133,6 +148,300 @@ export function renderOverlayToCanvas(
     ctx.fillStyle = roi.color;
     ctx.fillText(tag, rx + 4, ry - 6);
   }
+}
+
+function sampleRegionBrightness(
+  ctx: CanvasRenderingContext2D,
+  viewport: ViewportRect,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+): { avgLum: number; whiteRatio: number } {
+  const x = Math.max(0, Math.min(SOURCE_WIDTH - 1, Math.round((viewport.x + rx * viewport.w) * SOURCE_WIDTH)));
+  const y = Math.max(0, Math.min(SOURCE_HEIGHT - 1, Math.round((viewport.y + ry * viewport.h) * SOURCE_HEIGHT)));
+  const w = Math.max(1, Math.min(SOURCE_WIDTH - x, Math.round(rw * viewport.w * SOURCE_WIDTH)));
+  const h = Math.max(1, Math.min(SOURCE_HEIGHT - y, Math.round(rh * viewport.h * SOURCE_HEIGHT)));
+
+  const data = ctx.getImageData(x, y, w, h).data;
+  let lumSum = 0;
+  let whiteCount = 0;
+  let count = 0;
+
+  for (let py = 0; py < h; py += 2) {
+    for (let px = 0; px < w; px += 2) {
+      const i = (py * w + px) * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      lumSum += lum;
+      if (lum >= 155 && sat <= 65) whiteCount++;
+      count++;
+    }
+  }
+
+  return count > 0
+    ? { avgLum: lumSum / count, whiteRatio: whiteCount / count }
+    : { avgLum: 0, whiteRatio: 0 };
+}
+
+/**
+ * Auto-detects whether a 16:9 single-unit frame is the full-screen Stats screen
+ * or a View Status / Merge Causality screen by checking the symmetric bright white
+ * L / R header button pills flanking the centered unit name bar on the Stats screen.
+ */
+export function detectSingleUnitLayout(
+  sourceCanvas: HTMLCanvasElement,
+  viewport: ViewportRect,
+): SingleUnitLayout {
+  const ctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx || sourceCanvas.width === 0 || sourceCanvas.height === 0) return 'view-status';
+
+  const leftBtn = sampleRegionBrightness(ctx, viewport, 0.303, 0.105, 0.024, 0.025);
+  const rightBtn = sampleRegionBrightness(ctx, viewport, 0.673, 0.105, 0.024, 0.025);
+  const leftGap = sampleRegionBrightness(ctx, viewport, 0.328, 0.105, 0.015, 0.025);
+  const rightGap = sampleRegionBrightness(ctx, viewport, 0.656, 0.105, 0.015, 0.025);
+
+  const isStatsScreen =
+    leftBtn.whiteRatio >= 0.22 &&
+    rightBtn.whiteRatio >= 0.22 &&
+    leftBtn.avgLum - leftGap.avgLum >= 45 &&
+    rightBtn.avgLum - rightGap.avgLum >= 45 &&
+    leftGap.avgLum <= 95 &&
+    rightGap.avgLum <= 95;
+
+  return isStatsScreen ? 'stats' : 'view-status';
+}
+
+function medianValue(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+/**
+ * Erases small superscript ▲ / ▼ stat boost triangles (< 65% of max glyph height)
+ * from a binarized patch (black glyphs on white background).
+ */
+function stripSuperscriptIndicators(patch: HTMLCanvasElement): number {
+  const ctx = patch.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return 0;
+
+  const { width: w, height: h } = patch;
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  const colInk = new Array<number>(w).fill(0);
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) {
+      if (data[(y * w + x) * 4] < 128) colInk[x]++;
+    }
+  }
+
+  const boxes: Array<{ x: number; y: number; w: number; h: number }> = [];
+  let inGlyph = false;
+  let startX = 0;
+
+  const pushBox = (xStart: number, xEnd: number) => {
+    let left = xEnd;
+    let right = xStart;
+    let top = h;
+    let bottom = -1;
+    for (let gx = xStart; gx < xEnd; gx++) {
+      for (let gy = 0; gy < h; gy++) {
+        if (data[(gy * w + gx) * 4] < 128) {
+          if (gx < left) left = gx;
+          if (gx > right) right = gx;
+          if (gy < top) top = gy;
+          if (gy > bottom) bottom = gy;
+        }
+      }
+    }
+    if (bottom >= top && right >= left && right - left + 1 >= 6) {
+      boxes.push({ x: left, y: top, w: right - left + 1, h: bottom - top + 1 });
+    }
+  };
+
+  for (let x = 0; x < w; x++) {
+    if (colInk[x] > 2 && !inGlyph) {
+      inGlyph = true;
+      startX = x;
+    } else if (colInk[x] <= 2 && inGlyph) {
+      inGlyph = false;
+      pushBox(startX, x);
+    }
+  }
+  if (inGlyph) pushBox(startX, w);
+
+  if (boxes.length <= 1) return 0;
+
+  const maxH = Math.max(...boxes.map((b) => b.h));
+  let stripped = 0;
+  ctx.fillStyle = '#ffffff';
+  for (const box of boxes) {
+    if (box.h < maxH * 0.65) {
+      ctx.fillRect(box.x - 2, box.y - 2, box.w + 4, box.h + 4);
+      stripped++;
+    }
+  }
+  return stripped;
+}
+
+function buildAdaptiveStatsPatch(
+  sourceCanvas: HTMLCanvasElement,
+  roi: RoiDef,
+  options: {
+    contrastDelta: number;
+    useChannelBoost: boolean;
+    stripSuperscripts: boolean;
+    detectYellowBoost: boolean;
+  },
+): { canvas: HTMLCanvasElement; inkPixels: number; isBoosted: boolean; strippedIndicatorCount: number } {
+  const scale = 3.0;
+  const pad = 12;
+  const sx = Math.round(roi.x * SOURCE_WIDTH);
+  const sy = Math.round(roi.y * SOURCE_HEIGHT);
+  const sw = Math.max(1, Math.round(roi.w * SOURCE_WIDTH));
+  const sh = Math.max(1, Math.round(roi.h * SOURCE_HEIGHT));
+
+  const scaledW = Math.max(1, Math.round(sw * scale));
+  const scaledH = Math.max(1, Math.round(sh * scale));
+  const outW = scaledW + pad * 2;
+  const outH = scaledH + pad * 2;
+
+  const patch = document.createElement('canvas');
+  patch.width = outW;
+  patch.height = outH;
+  const ctx = patch.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    return { canvas: patch, inkPixels: 0, isBoosted: false, strippedIndicatorCount: 0 };
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, outW, outH);
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(sourceCanvas, sx, sy, sw, sh, pad, pad, scaledW, scaledH);
+
+  const imgData = ctx.getImageData(pad, pad, scaledW, scaledH);
+  const d = imgData.data;
+
+  const bgRs: number[] = [];
+  const bgGs: number[] = [];
+  const bgBs: number[] = [];
+  const sampleYs = [0, 1, scaledH - 2, scaledH - 1].filter((y) => y >= 0 && y < scaledH);
+
+  for (const y of sampleYs) {
+    for (let x = 0; x < scaledW; x += 6) {
+      const i = (y * scaledW + x) * 4;
+      bgRs.push(d[i]);
+      bgGs.push(d[i + 1]);
+      bgBs.push(d[i + 2]);
+    }
+  }
+
+  const bgR = medianValue(bgRs);
+  const bgG = medianValue(bgGs);
+  const bgB = medianValue(bgBs);
+  const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+  const bgMax = Math.max(bgR, bgG, bgB);
+  const channelDelta = options.contrastDelta * 1.45;
+
+  let inkPixels = 0;
+  let yellowScoreSum = 0;
+
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const maxCh = Math.max(r, g, b);
+
+    const isInk =
+      lum - bgLum >= options.contrastDelta ||
+      (options.useChannelBoost && maxCh - bgMax >= channelDelta);
+
+    if (isInk) {
+      inkPixels++;
+      yellowScoreSum += (r + g) / 2 - b;
+      d[i] = d[i + 1] = d[i + 2] = 0;
+    } else {
+      d[i] = d[i + 1] = d[i + 2] = 255;
+    }
+    d[i + 3] = 255;
+  }
+
+  ctx.putImageData(imgData, pad, pad);
+
+  const avgYellowness = inkPixels > 0 ? yellowScoreSum / inkPixels : 0;
+  const isBoosted = options.detectYellowBoost && inkPixels > 30 && avgYellowness > 55;
+  const strippedIndicatorCount =
+    options.stripSuperscripts && inkPixels > 0 ? stripSuperscriptIndicators(patch) : 0;
+
+  return { canvas: patch, inkPixels, isBoosted, strippedIndicatorCount };
+}
+
+export function buildSingleUnitPatch(
+  sourceCanvas: HTMLCanvasElement,
+  roi: RoiDef,
+  key: RoiKey,
+  layout: SingleUnitLayout,
+  threshold: number,
+): SingleUnitPatchResult {
+  if (layout !== 'stats') {
+    return {
+      canvas: buildPreprocessedPatch(sourceCanvas, roi, threshold),
+      isBoosted: false,
+      strippedIndicatorCount: 0,
+    };
+  }
+
+  const baseDelta = Math.max(40, Math.min(130, Math.round(75 + (threshold - 148) * 0.5)));
+
+  if (key === 'name') {
+    // Isolate bright white character name while stripping dimmer gray-teal epithet/title
+    const nameDelta = Math.max(120, Math.min(195, Math.round(158 + (threshold - 148) * 0.5)));
+    const brightOnly = buildAdaptiveStatsPatch(sourceCanvas, roi, {
+      contrastDelta: nameDelta,
+      useChannelBoost: false,
+      stripSuperscripts: false,
+      detectYellowBoost: false,
+    });
+    if (brightOnly.inkPixels >= 150) {
+      return {
+        canvas: brightOnly.canvas,
+        isBoosted: false,
+        strippedIndicatorCount: 0,
+      };
+    }
+    // Fallback for unusually dim captures where bright white text is muted
+    const fallback = buildAdaptiveStatsPatch(sourceCanvas, roi, {
+      contrastDelta: baseDelta,
+      useChannelBoost: false,
+      stripSuperscripts: false,
+      detectYellowBoost: false,
+    });
+    return {
+      canvas: fallback.canvas,
+      isBoosted: false,
+      strippedIndicatorCount: 0,
+    };
+  }
+
+  const res = buildAdaptiveStatsPatch(sourceCanvas, roi, {
+    contrastDelta: baseDelta,
+    useChannelBoost: true,
+    stripSuperscripts: roi.kind === 'num',
+    detectYellowBoost: roi.kind === 'num' && key !== 'lv' && key !== 'hp',
+  });
+
+  return {
+    canvas: res.canvas,
+    isBoosted: res.isBoosted,
+    strippedIndicatorCount: res.strippedIndicatorCount,
+  };
 }
 
 export function buildPreprocessedPatch(
@@ -185,15 +494,24 @@ export function buildDebugCropItems(
   sourceCanvas: HTMLCanvasElement,
   viewport: ViewportRect,
   calibration: CalibrationSettings,
+  layout: SingleUnitLayout = 'view-status',
 ): DebugCropItem[] {
-  return (Object.entries(BASE_ROIS) as [RoiKey, RoiDef][]).map(([key, baseRoi]) => {
+  const rois = getSingleUnitRois(layout);
+  return (Object.entries(rois) as [RoiKey, RoiDef][]).map(([key, baseRoi]) => {
     const roi = getAdjustedRoi(baseRoi, viewport, calibration);
-    const patch = buildPreprocessedPatch(sourceCanvas, roi, calibration.threshold);
+    const { canvas, isBoosted } = buildSingleUnitPatch(
+      sourceCanvas,
+      roi,
+      key,
+      layout,
+      calibration.threshold,
+    );
     return {
       key,
       label: roi.label,
       color: roi.color,
-      dataUrl: patch.toDataURL('image/png'),
+      dataUrl: canvas.toDataURL('image/png'),
+      isBoosted,
     };
   });
 }
@@ -202,14 +520,24 @@ export function computeFrameSignature(
   sourceCanvas: HTMLCanvasElement,
   diffCanvas: HTMLCanvasElement,
   viewport: ViewportRect,
+  layout: SingleUnitLayout = 'view-status',
 ): Uint8ClampedArray {
   const diffCtx = diffCanvas.getContext('2d', { willReadFrequently: true });
   if (!diffCtx) return new Uint8ClampedArray();
 
-  // Focus tightly on the Character Name & Portrait area so switching units on the same menu triggers a diff
-  const sx = (viewport.x + 0.07 * viewport.w) * SOURCE_WIDTH;
-  const sy = (viewport.y + 0.15 * viewport.h) * SOURCE_HEIGHT;
-  const sw = 0.28 * viewport.w * SOURCE_WIDTH;
+  // Focus tightly on the Character Name & Portrait area so switching units triggers a strong diff
+  const sx =
+    layout === 'stats'
+      ? (viewport.x + 0.20 * viewport.w) * SOURCE_WIDTH
+      : (viewport.x + 0.07 * viewport.w) * SOURCE_WIDTH;
+  const sy =
+    layout === 'stats'
+      ? (viewport.y + 0.10 * viewport.h) * SOURCE_HEIGHT
+      : (viewport.y + 0.15 * viewport.h) * SOURCE_HEIGHT;
+  const sw =
+    layout === 'stats'
+      ? 0.34 * viewport.w * SOURCE_WIDTH
+      : 0.28 * viewport.w * SOURCE_WIDTH;
   const sh = 0.28 * viewport.h * SOURCE_HEIGHT;
 
   diffCtx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, diffCanvas.width, diffCanvas.height);

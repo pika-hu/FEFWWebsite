@@ -13,8 +13,6 @@ interface UnitListLiveCapturePanelProps {
   liveStatusLabel: string;
   detectedTab: DetectedUnitListTab;
   autoScrollRecord: boolean;
-  autoMerge: boolean;
-  strictRosterGuard: boolean;
   sessionStats: LiveScrollSessionStats;
   videoRef: RefObject<HTMLVideoElement | null>;
   onStartCapture: () => void;
@@ -22,8 +20,6 @@ interface UnitListLiveCapturePanelProps {
   onResetSession: () => void;
   onStopCapture: () => void;
   onToggleAutoScrollRecord: (checked: boolean) => void;
-  onToggleAutoMerge: (checked: boolean) => void;
-  onToggleStrictRosterGuard: (checked: boolean) => void;
 }
 
 export function UnitListLiveCapturePanel({
@@ -31,8 +27,6 @@ export function UnitListLiveCapturePanel({
   liveStatusLabel,
   detectedTab,
   autoScrollRecord,
-  autoMerge,
-  strictRosterGuard,
   sessionStats,
   videoRef,
   onStartCapture,
@@ -40,8 +34,6 @@ export function UnitListLiveCapturePanel({
   onResetSession,
   onStopCapture,
   onToggleAutoScrollRecord,
-  onToggleAutoMerge,
-  onToggleStrictRosterGuard,
 }: UnitListLiveCapturePanelProps) {
   const tabBadge =
     detectedTab === 'status'
@@ -67,7 +59,7 @@ export function UnitListLiveCapturePanel({
             }`}
           />
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-200">
-            Live Scroll Capture (Web Worker)
+            Live Screen Capture
           </span>
           <span className="text-[11px] text-slate-400">{liveStatusLabel}</span>
           {isLive && tabBadge && (
@@ -116,44 +108,18 @@ export function UnitListLiveCapturePanel({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#1e353e] text-xs text-slate-300">
-        <div className="flex flex-wrap items-center gap-4">
-          <label
-            className="flex items-center gap-2 cursor-pointer select-none"
-            title="Waits for scrolling to settle, skips already-recorded overlapping rows, and scans newly visible units in a background Web Worker"
-          >
-            <input
-              type="checkbox"
-              checked={autoScrollRecord}
-              onChange={(e) => onToggleAutoScrollRecord(e.target.checked)}
-              className="accent-amber-400 rounded"
-            />
-            <span>Auto-record while scrolling</span>
-          </label>
-          <label
-            className="flex items-center gap-2 cursor-pointer select-none"
-            title="Automatically merges verified rows into your local roster cache as you scroll"
-          >
-            <input
-              type="checkbox"
-              checked={autoMerge}
-              onChange={(e) => onToggleAutoMerge(e.target.checked)}
-              className="accent-emerald-400 rounded"
-            />
-            <span className="text-emerald-300/90">Auto-merge verified</span>
-          </label>
-          <label
-            className="flex items-center gap-2 cursor-pointer select-none"
-            title="Rejects garbled OCR names and classes from auto-merging unless they match KNOWN_CHARACTERS (or your Protagonist Name) and KNOWN_CLASSES"
-          >
-            <input
-              type="checkbox"
-              checked={strictRosterGuard}
-              onChange={(e) => onToggleStrictRosterGuard(e.target.checked)}
-              className="accent-sky-400 rounded"
-            />
-            <span className="text-sky-300/90">Strict known names &amp; classes</span>
-          </label>
-        </div>
+        <label
+          className="flex items-center gap-2 cursor-pointer select-none"
+          title="Waits for scrolling to settle, skips already-recorded overlapping rows, and scans newly visible units in a background Web Worker"
+        >
+          <input
+            type="checkbox"
+            checked={autoScrollRecord}
+            onChange={(e) => onToggleAutoScrollRecord(e.target.checked)}
+            className="accent-amber-400 rounded"
+          />
+          <span>Auto-capture</span>
+        </label>
 
         <span className="text-[11px] text-slate-400">
           Scroll <span className="text-slate-200">Status</span> → press{' '}

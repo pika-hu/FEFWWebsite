@@ -10,8 +10,13 @@ export type RoiKey =
 
 export type ImportMode = 'view-status' | 'unit-list';
 
+export type SingleUnitLayout = 'view-status' | 'stats';
+
+export type SingleUnitLayoutMode = 'auto' | SingleUnitLayout;
+
 export type UnitSource =
   | 'view-status'
+  | 'stats'
   | 'unit-list-status'
   | 'unit-list-stats'
   | 'manual';
@@ -83,7 +88,8 @@ export interface MergeUnitResult {
   roster: RosterCache;
   unit: SavedUnit;
   canonicalName: string;
-  action: 'created' | 'merged' | 'updated';
+  entryKey: string;
+  action: 'created' | 'merged' | 'updated' | 'duplicate';
 }
 
 export type RosterCache = Record<string, SavedUnit>;

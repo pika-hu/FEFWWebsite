@@ -15,6 +15,7 @@ import type {
 
 export const PROTAGONIST_STORAGE_KEY = 'fe_fortunes_weave_protagonist_v1';
 export const IMPORT_MODE_STORAGE_KEY = 'fe_fortunes_weave_import_mode_v1';
+export const ALLOW_DUPLICATES_STORAGE_KEY = 'fe_fortunes_weave_allow_duplicates_v1';
 
 export function hasUnitStatus(unit: SavedUnit): boolean {
   if (typeof unit.hasStatus === 'boolean') return unit.hasStatus;
@@ -122,13 +123,126 @@ export function saveImportMode(mode: ImportMode): void {
   localStorage.setItem(IMPORT_MODE_STORAGE_KEY, mode);
 }
 
+export function loadAllowDuplicates(): boolean {
+  try {
+    return localStorage.getItem(ALLOW_DUPLICATES_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveAllowDuplicates(allow: boolean): void {
+  localStorage.setItem(ALLOW_DUPLICATES_STORAGE_KEY, allow ? 'true' : 'false');
+}
+
 export function findUnitKeyCaseInsensitive(roster: RosterCache, name: string): string | null {
   const target = name.trim().toLowerCase();
   if (!target) return null;
-  for (const key of Object.keys(roster)) {
-    if (key.toLowerCase() === target) return key;
+  for (const [key, unit] of Object.entries(roster)) {
+    if (key.toLowerCase() === target || unit.name.toLowerCase() === target) {
+      return key;
+    }
   }
   return null;
+}
+
+export function findUnitEntriesByName(
+  roster: RosterCache,
+  name: string,
+): Array<[string, SavedUnit]> {
+  const target = name.trim().toLowerCase();
+  if (!target) return [];
+  return Object.entries(roster).filter(([, unit]) => unit.name.toLowerCase() === target);
+}
+
+export function getUniqueCachedNames(roster: RosterCache): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const unit of Object.values(roster)) {
+    const key = unit.name.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      names.push(unit.name);
+    }
+  }
+  return names;
+}
+
+function generateNextEntryKey(roster: RosterCache, baseName: string): string {
+  const trimmed = baseName.trim();
+  if (!roster[trimmed]) return trimmed;
+  let n = 2;
+  while (roster[`${trimmed} #${n}`]) {
+    n++;
+  }
+  return `${trimmed} #${n}`;
+}
+
+function sameBoostedStats(a?: BoostedStatMap, b?: BoostedStatMap): boolean {
+  const na = normalizeBoostedStats(a);
+  const nb = normalizeBoostedStats(b);
+  if (!na && !nb) return true;
+  if (!na || !nb) return false;
+  for (const k of [...STAT_KEYS, 'rating'] as const) {
+    if (Boolean(na[k]) !== Boolean(nb[k])) return false;
+  }
+  return true;
+}
+
+export function isSameStatus(
+  unit: SavedUnit,
+  patch: Pick<UnitStatusPatch, 'class' | 'lv' | 'hp'>,
+): boolean {
+  if (!hasUnitStatus(unit)) return false;
+  const existingClass = (unit.class || 'Unknown').trim().toLowerCase();
+  const incomingClass = (patch.class || 'Unknown').trim().toLowerCase();
+  return existingClass === incomingClass && unit.lv === patch.lv && unit.hp === patch.hp;
+}
+
+export function isSameBasicStats(
+  unit: SavedUnit,
+  patch: Pick<UnitBasicStatsPatch, 'rating' | 'stats' | 'boostedStats'>,
+): boolean {
+  if (!hasUnitBasicStats(unit) || !unit.stats) return false;
+  if (unit.rating !== patch.rating) return false;
+  for (const k of STAT_KEYS) {
+    if (unit.stats[k] !== patch.stats[k]) return false;
+  }
+  return sameBoostedStats(unit.boostedStats, patch.boostedStats);
+}
+
+export function isExactSameUnit(a: SavedUnit, b: SavedUnit): boolean {
+  const aStatus = hasUnitStatus(a);
+  const bStatus = hasUnitStatus(b);
+  const aStats = hasUnitBasicStats(a);
+  const bStats = hasUnitBasicStats(b);
+  if (aStatus !== bStatus || aStats !== bStats) return false;
+
+  if (aStatus) {
+    const statusEqual = isSameStatus(a, {
+      class: b.class || 'Unknown',
+      lv: b.lv ?? 1,
+      hp: b.hp ?? 0,
+    });
+    if (!statusEqual) return false;
+  }
+
+  if (aStats && b.stats) {
+    const statsEqual = isSameBasicStats(a, {
+      rating: b.rating ?? 0,
+      stats: b.stats,
+      boostedStats: b.boostedStats,
+    });
+    if (!statsEqual) return false;
+  }
+
+  return true;
+}
+
+function pickMostRecentEntry(entries: Array<[string, SavedUnit]>): [string, SavedUnit] {
+  return [...entries].sort(([, a], [, b]) =>
+    (b.updatedAt || '').localeCompare(a.updatedAt || ''),
+  )[0];
 }
 
 function appendSource(existing: UnitSource[] | undefined, next: UnitSource | undefined): UnitSource[] | undefined {
@@ -138,18 +252,55 @@ function appendSource(existing: UnitSource[] | undefined, next: UnitSource | und
   return Array.from(set);
 }
 
+export interface MergeOptions {
+  allowDuplicates?: boolean;
+  targetKey?: string | null;
+}
+
 /**
  * Merges a Status section (class, lv, hp) into the roster without
  * clobbering existing Basic Stats or Rating.
+ * When allowDuplicates is true:
+ * - Completes any existing partial entry missing Status first
+ * - Skips if an identical Status entry already exists
+ * - Otherwise creates a new duplicate entry (e.g. "Cai #2")
  */
 export function mergeUnitStatus(
   roster: RosterCache,
   patch: UnitStatusPatch,
+  options: MergeOptions = {},
 ): MergeUnitResult {
   const now = new Date().toISOString();
-  const existingKey = findUnitKeyCaseInsensitive(roster, patch.name);
-  const existing = existingKey ? roster[existingKey] : undefined;
-  const canonicalName = existingKey || patch.name.trim();
+  const entries = findUnitEntriesByName(roster, patch.name);
+  const canonicalName = entries[0]?.[1].name || patch.name.trim();
+  const allowDuplicates = Boolean(options.allowDuplicates);
+
+  let targetKey: string | null = null;
+  let existing: SavedUnit | undefined;
+
+  if (allowDuplicates) {
+    const missingStatusEntry = entries.find(([, u]) => !hasUnitStatus(u));
+    if (missingStatusEntry) {
+      [targetKey, existing] = missingStatusEntry;
+    } else {
+      const exactMatch = entries.find(([, u]) => isSameStatus(u, patch));
+      if (exactMatch) {
+        return {
+          roster,
+          unit: exactMatch[1],
+          canonicalName,
+          entryKey: exactMatch[0],
+          action: 'duplicate',
+        };
+      }
+      targetKey = generateNextEntryKey(roster, canonicalName);
+    }
+  } else if (entries.length > 0) {
+    const missingStatusEntry = entries.find(([, u]) => !hasUnitStatus(u));
+    [targetKey, existing] = missingStatusEntry ?? pickMostRecentEntry(entries);
+  } else {
+    targetKey = canonicalName;
+  }
 
   const hadStatus = existing ? hasUnitStatus(existing) : false;
   const mergedUnit: SavedUnit = {
@@ -170,13 +321,14 @@ export function mergeUnitStatus(
 
   const nextRoster: RosterCache = {
     ...roster,
-    [canonicalName]: mergedUnit,
+    [targetKey]: mergedUnit,
   };
 
   return {
     roster: nextRoster,
     unit: mergedUnit,
     canonicalName,
+    entryKey: targetKey,
     action: !existing ? 'created' : hadStatus ? 'updated' : 'merged',
   };
 }
@@ -184,15 +336,47 @@ export function mergeUnitStatus(
 /**
  * Merges a Basic Stats section (str..cha, rating, checksum) into the roster without
  * clobbering existing Status fields (class, lv, hp).
+ * When allowDuplicates is true:
+ * - Completes any existing partial entry missing Basic Stats first
+ * - Skips if an identical Basic Stats entry already exists
+ * - Otherwise creates a new duplicate entry (e.g. "Cai #2")
  */
 export function mergeUnitBasicStats(
   roster: RosterCache,
   patch: UnitBasicStatsPatch,
+  options: MergeOptions = {},
 ): MergeUnitResult {
   const now = new Date().toISOString();
-  const existingKey = findUnitKeyCaseInsensitive(roster, patch.name);
-  const existing = existingKey ? roster[existingKey] : undefined;
-  const canonicalName = existingKey || patch.name.trim();
+  const entries = findUnitEntriesByName(roster, patch.name);
+  const canonicalName = entries[0]?.[1].name || patch.name.trim();
+  const allowDuplicates = Boolean(options.allowDuplicates);
+
+  let targetKey: string | null = null;
+  let existing: SavedUnit | undefined;
+
+  if (allowDuplicates) {
+    const missingStatsEntry = entries.find(([, u]) => !hasUnitBasicStats(u));
+    if (missingStatsEntry) {
+      [targetKey, existing] = missingStatsEntry;
+    } else {
+      const exactMatch = entries.find(([, u]) => isSameBasicStats(u, patch));
+      if (exactMatch) {
+        return {
+          roster,
+          unit: exactMatch[1],
+          canonicalName,
+          entryKey: exactMatch[0],
+          action: 'duplicate',
+        };
+      }
+      targetKey = generateNextEntryKey(roster, canonicalName);
+    }
+  } else if (entries.length > 0) {
+    const missingStatsEntry = entries.find(([, u]) => !hasUnitBasicStats(u));
+    [targetKey, existing] = missingStatsEntry ?? pickMostRecentEntry(entries);
+  } else {
+    targetKey = canonicalName;
+  }
 
   const hadStats = existing ? hasUnitBasicStats(existing) : false;
   const mergedUnit: SavedUnit = {
@@ -213,42 +397,94 @@ export function mergeUnitBasicStats(
 
   const nextRoster: RosterCache = {
     ...roster,
-    [canonicalName]: mergedUnit,
+    [targetKey]: mergedUnit,
   };
 
   return {
     roster: nextRoster,
     unit: mergedUnit,
     canonicalName,
+    entryKey: targetKey,
     action: !existing ? 'created' : hadStats ? 'updated' : 'merged',
   };
 }
 
 /**
- * Saves a complete unit (from View Status / Merge Causality / Manual Editor),
- * overwriting any existing entry for that character.
+ * Saves a complete unit (from View Status / Merge Causality / Manual Editor).
+ * - If targetKey matches the edited unit's name, updates that specific entry in place.
+ * - If allowDuplicates is true, skips exact duplicates and creates a new entry when any value differs.
+ * - Otherwise overwrites the existing entry for that character.
  */
 export function mergeUnitFull(
   roster: RosterCache,
   incoming: SavedUnit,
+  options: MergeOptions = {},
 ): MergeUnitResult {
-  const existingKey = findUnitKeyCaseInsensitive(roster, incoming.name);
-  const existing = existingKey ? roster[existingKey] : undefined;
-  const canonicalName = existingKey || incoming.name.trim();
   const now = new Date().toISOString();
-
-  const mergedUnit: SavedUnit = {
-    ...(existing || {}),
-    name: canonicalName,
+  const normalizedIncoming: SavedUnit = {
+    ...incoming,
+    name: incoming.name.trim(),
     class: incoming.class || 'Unknown',
-    lv: incoming.lv,
-    hp: incoming.hp,
-    rating: incoming.rating,
-    ratingVerified: incoming.ratingVerified,
-    stats: incoming.stats,
     boostedStats: normalizeBoostedStats(incoming.boostedStats),
     hasStatus: hasUnitStatus(incoming),
     hasBasicStats: hasUnitBasicStats(incoming),
+  };
+
+  const entries = findUnitEntriesByName(roster, normalizedIncoming.name);
+  const canonicalName = entries[0]?.[1].name || normalizedIncoming.name;
+  const allowDuplicates = Boolean(options.allowDuplicates);
+
+  // If user is explicitly editing a specific roster entry and kept the same character name, update in place
+  const explicitKey = options.targetKey;
+  if (
+    explicitKey &&
+    roster[explicitKey] &&
+    roster[explicitKey].name.toLowerCase() === normalizedIncoming.name.toLowerCase()
+  ) {
+    const existing = roster[explicitKey];
+    const updatedUnit: SavedUnit = {
+      ...existing,
+      ...normalizedIncoming,
+      name: canonicalName,
+      statusUpdatedAt: now,
+      statsUpdatedAt: now,
+      sources: appendSource(existing.sources, incoming.sources?.[0] ?? 'manual'),
+      updatedAt: now,
+    };
+    return {
+      roster: { ...roster, [explicitKey]: updatedUnit },
+      unit: updatedUnit,
+      canonicalName,
+      entryKey: explicitKey,
+      action: 'updated',
+    };
+  }
+
+  let targetKey: string;
+  let existing: SavedUnit | undefined;
+
+  if (allowDuplicates) {
+    const exactMatch = entries.find(([, u]) => isExactSameUnit(u, normalizedIncoming));
+    if (exactMatch) {
+      return {
+        roster,
+        unit: exactMatch[1],
+        canonicalName,
+        entryKey: exactMatch[0],
+        action: 'duplicate',
+      };
+    }
+    targetKey = generateNextEntryKey(roster, canonicalName);
+  } else if (entries.length > 0) {
+    [targetKey, existing] = pickMostRecentEntry(entries);
+  } else {
+    targetKey = canonicalName;
+  }
+
+  const mergedUnit: SavedUnit = {
+    ...(existing || {}),
+    ...normalizedIncoming,
+    name: canonicalName,
     statusUpdatedAt: now,
     statsUpdatedAt: now,
     sources: appendSource(existing?.sources, incoming.sources?.[0] ?? 'view-status'),
@@ -257,13 +493,14 @@ export function mergeUnitFull(
 
   const nextRoster: RosterCache = {
     ...roster,
-    [canonicalName]: mergedUnit,
+    [targetKey]: mergedUnit,
   };
 
   return {
     roster: nextRoster,
     unit: mergedUnit,
     canonicalName,
+    entryKey: targetKey,
     action: existing ? 'updated' : 'created',
   };
 }

@@ -1,6 +1,11 @@
 import type { MouseEvent, RefObject } from 'react';
 import { formatViewportLabel } from '../services/viewport';
-import type { CalibrationSettings, ViewportRect } from '../types/unit';
+import type {
+  CalibrationSettings,
+  SingleUnitLayout,
+  SingleUnitLayoutMode,
+  ViewportRect,
+} from '../types/unit';
 
 interface PreviewCanvasCardProps {
   previewCanvasRef: RefObject<HTMLCanvasElement | null>;
@@ -8,6 +13,9 @@ interface PreviewCanvasCardProps {
   resolutionText: string;
   viewport: ViewportRect;
   vpClickStep: 0 | 1 | 2;
+  layoutMode: SingleUnitLayoutMode;
+  detectedLayout: SingleUnitLayout;
+  activeLayout: SingleUnitLayout;
   showBoxes: boolean;
   autoScan: boolean;
   isScanning: boolean;
@@ -16,6 +24,7 @@ interface PreviewCanvasCardProps {
   onStartManualVp: () => void;
   onCancelManualVp: () => void;
   onResetVp: () => void;
+  onChangeLayoutMode: (mode: SingleUnitLayoutMode) => void;
   onCanvasClick: (nx: number, ny: number) => void;
   onToggleShowBoxes: (checked: boolean) => void;
   onToggleAutoScan: (checked: boolean) => void;
@@ -30,6 +39,9 @@ export function PreviewCanvasCard({
   resolutionText,
   viewport,
   vpClickStep,
+  layoutMode,
+  detectedLayout,
+  activeLayout,
   showBoxes,
   autoScan,
   isScanning,
@@ -38,6 +50,7 @@ export function PreviewCanvasCard({
   onStartManualVp,
   onCancelManualVp,
   onResetVp,
+  onChangeLayoutMode,
   onCanvasClick,
   onToggleShowBoxes,
   onToggleAutoScan,
@@ -45,6 +58,8 @@ export function PreviewCanvasCard({
   onChangeCalibration,
   onResetCalibration,
 }: PreviewCanvasCardProps) {
+  const layoutLabel = (layout: SingleUnitLayout) =>
+    layout === 'stats' ? 'Stats' : 'View Status / Merge';
   const handleCanvasClick = (e: MouseEvent<HTMLCanvasElement>) => {
     if (vpClickStep === 0 || !hasImage) return;
     const canvas = previewCanvasRef.current;
@@ -117,10 +132,39 @@ export function PreviewCanvasCard({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider text-amber-300/90">
-            ROI Calibration Overlay
+            Screen Layout
           </span>
+          <div className="inline-flex rounded-lg bg-[#0b161a] border border-[#243f49] p-0.5 text-[11px]">
+            {(
+              [
+                { id: 'auto', label: 'Auto' },
+                { id: 'view-status', label: 'View Status / Merge' },
+                { id: 'stats', label: 'Stats' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onChangeLayoutMode(opt.id)}
+                className={`px-2 py-0.5 rounded font-medium transition cursor-pointer ${
+                  layoutMode === opt.id
+                    ? 'bg-sky-700 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {hasImage && (
+            <span className="text-[11px] px-2 py-0.5 rounded bg-[#182e36] text-slate-300">
+              {layoutMode === 'auto'
+                ? `Detected: ${layoutLabel(detectedLayout)}`
+                : `Manual: ${layoutLabel(activeLayout)}`}
+            </span>
+          )}
           <span className="text-[11px] px-2 py-0.5 rounded bg-[#182e36] text-slate-400">
             {resolutionText}
           </span>
@@ -167,7 +211,8 @@ export function PreviewCanvasCard({
           <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-500 pointer-events-none p-4 text-center">
             <span className="text-sm">Waiting for a 16:9 Fortune’s Weave screenshot...</span>
             <span className="text-xs mt-1 text-slate-600">
-              Upper unit box shares identical coordinates across View Status &amp; Merge Causality
+              Auto-detects View Status, Merge Causality, and full-screen Stats layouts (including
+              yellow ▲ boosts)
             </span>
           </div>
         )}

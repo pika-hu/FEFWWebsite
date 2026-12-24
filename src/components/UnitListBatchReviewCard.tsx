@@ -1,31 +1,64 @@
 import { STAT_KEYS, STAT_LABELS } from '../data/rois';
-import type { UnitListTab } from '../data/unitListLayout';
 import {
-  findUnitKeyCaseInsensitive,
+  findUnitEntriesByName,
   hasUnitBasicStats,
   hasUnitStatus,
+  isSameBasicStats,
+  isSameStatus,
 } from '../services/rosterStore';
-import type {
-  ExtractedBasicStatsRow,
-  ExtractedStatusRow,
-  UnitListExtractionResult,
+import {
+  editableStatsToUnitStats,
+  type ExtractedBasicStatsRow,
+  type ExtractedStatusRow,
+  type UnitListExtractionResult,
 } from '../services/unitListOcr';
 import type { RosterCache, StatKey } from '../types/unit';
 
-type RowMergeIntent = 'new' | 'completes' | 'updates';
+type RowMergeIntent = 'new' | 'completes' | 'updates' | 'duplicate';
 
-function getRowMergeIntent(
-  name: string,
-  tab: UnitListTab,
+function getStatusRowMergeIntent(
+  row: ExtractedStatusRow,
   roster: RosterCache,
+  allowDuplicates: boolean,
 ): RowMergeIntent {
-  const existingKey = findUnitKeyCaseInsensitive(roster, name);
-  if (!existingKey) return 'new';
-  const existing = roster[existingKey];
-  if (tab === 'status') {
-    return hasUnitStatus(existing) ? 'updates' : 'completes';
+  const entries = findUnitEntriesByName(roster, row.name);
+  if (entries.length === 0) return 'new';
+  if (entries.some(([, u]) => !hasUnitStatus(u))) return 'completes';
+  if (allowDuplicates) {
+    const isExact = entries.some(([, u]) =>
+      isSameStatus(u, {
+        class: row.unitClass.trim() || 'Unknown',
+        lv: row.lv ?? 1,
+        hp: row.hp ?? 0,
+      }),
+    );
+    return isExact ? 'duplicate' : 'new';
   }
-  return hasUnitBasicStats(existing) ? 'updates' : 'completes';
+  return 'updates';
+}
+
+function getBasicStatsRowMergeIntent(
+  row: ExtractedBasicStatsRow,
+  roster: RosterCache,
+  allowDuplicates: boolean,
+): RowMergeIntent {
+  const entries = findUnitEntriesByName(roster, row.name);
+  if (entries.length === 0) return 'new';
+  if (entries.some(([, u]) => !hasUnitBasicStats(u))) return 'completes';
+  if (allowDuplicates) {
+    const stats = editableStatsToUnitStats(row.stats);
+    const statSum = Object.values(stats).reduce((a, b) => a + b, 0);
+    const rating = row.rating ?? statSum;
+    const isExact = entries.some(([, u]) =>
+      isSameBasicStats(u, {
+        rating,
+        stats,
+        boostedStats: row.boostedStats,
+      }),
+    );
+    return isExact ? 'duplicate' : 'new';
+  }
+  return 'updates';
 }
 
 const INTENT_BADGE: Record<RowMergeIntent, { label: string; classes: string }> = {
@@ -41,11 +74,16 @@ const INTENT_BADGE: Record<RowMergeIntent, { label: string; classes: string }> =
     label: 'Updates',
     classes: 'bg-amber-950/70 border-amber-500/40 text-amber-300',
   },
+  duplicate: {
+    label: 'Exact Match',
+    classes: 'bg-slate-800/80 border-slate-600 text-slate-400',
+  },
 };
 
 interface UnitListBatchReviewCardProps {
   extraction: UnitListExtractionResult | null;
   roster: RosterCache;
+  allowDuplicates: boolean;
   selectedRow: number;
   scanStatusText: string;
   onSelectRow: (rowIndex: number) => void;
@@ -72,6 +110,7 @@ function parseOptionalInt(raw: string): number | null {
 export function UnitListBatchReviewCard({
   extraction,
   roster,
+  allowDuplicates,
   selectedRow,
   scanStatusText,
   onSelectRow,
@@ -96,16 +135,20 @@ export function UnitListBatchReviewCard({
     populatedRows.length > 0 && selectedCount === populatedRows.length;
 
   // Summarize merge intents for selected rows
-  const intentSummary = extraction
-    ? selectedRows.reduce(
-        (acc, r) => {
-          if (!r.name.trim()) return acc;
-          acc[getRowMergeIntent(r.name, extraction.tab, roster)]++;
-          return acc;
-        },
-        { new: 0, completes: 0, updates: 0 },
-      )
-    : { new: 0, completes: 0, updates: 0 };
+  const intentSummary = { new: 0, completes: 0, updates: 0, duplicate: 0 };
+  if (extraction) {
+    if (extraction.tab === 'status') {
+      for (const r of extraction.rows) {
+        if (r.empty || r.skipped || !r.selected || !r.name.trim()) continue;
+        intentSummary[getStatusRowMergeIntent(r, roster, allowDuplicates)]++;
+      }
+    } else {
+      for (const r of extraction.rows) {
+        if (r.empty || r.skipped || !r.selected || !r.name.trim()) continue;
+        intentSummary[getBasicStatsRowMergeIntent(r, roster, allowDuplicates)]++;
+      }
+    }
+  }
 
   return (
     <div className="bg-[#102026] border border-[#243f49] rounded-xl p-4 space-y-3 shadow-lg">
@@ -136,6 +179,7 @@ export function UnitListBatchReviewCard({
                   intentSummary.new > 0 ? `${intentSummary.new} new` : null,
                   intentSummary.completes > 0 ? `${intentSummary.completes} completes` : null,
                   intentSummary.updates > 0 ? `${intentSummary.updates} updates` : null,
+                  intentSummary.duplicate > 0 ? `${intentSummary.duplicate} exact match` : null,
                 ]
                   .filter(Boolean)
                   .join(', ')}
@@ -214,7 +258,7 @@ export function UnitListBatchReviewCard({
               {extraction.rows
                 .filter((r) => !r.empty && !r.skipped)
                 .map((row) => {
-                  const intent = getRowMergeIntent(row.name, 'status', roster);
+                  const intent = getStatusRowMergeIntent(row, roster, allowDuplicates);
                   const badge = INTENT_BADGE[intent];
                   const isFocused = selectedRow === row.rowIndex;
 
@@ -349,7 +393,7 @@ export function UnitListBatchReviewCard({
               {extraction.rows
                 .filter((r) => !r.empty && !r.skipped)
                 .map((row) => {
-                  const intent = getRowMergeIntent(row.name, 'basic', roster);
+                  const intent = getBasicStatsRowMergeIntent(row, roster, allowDuplicates);
                   const badge = INTENT_BADGE[intent];
                   const isFocused = selectedRow === row.rowIndex;
 

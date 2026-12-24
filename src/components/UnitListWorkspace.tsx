@@ -18,6 +18,7 @@ import {
 import { drawNormalizedSource, loadFileToNormalizedCanvas } from '../services/imagePrep';
 import { warmupAlphaOcrScheduler } from '../services/ocr';
 import {
+  getUniqueCachedNames,
   mergeUnitBasicStats,
   mergeUnitStatus,
 } from '../services/rosterStore';
@@ -58,6 +59,7 @@ import type {
 import { BatchQueuePanel } from './BatchQueuePanel';
 import { DigitTemplateBankCard } from './DigitTemplateBankCard';
 import { Dropzone } from './Dropzone';
+import { GeneralSettingsCard } from './GeneralSettingsCard';
 import { RosterPanel } from './RosterPanel';
 import { UnitListBatchReviewCard } from './UnitListBatchReviewCard';
 import {
@@ -74,10 +76,19 @@ import { UnitListRowCropStrip } from './UnitListRowCropStrip';
 interface UnitListWorkspaceProps {
   roster: RosterCache;
   protagonistName: string;
+  autoSaveVerified: boolean;
+  strictRosterGuard: boolean;
+  allowDuplicates: boolean;
   onChangeProtagonistName: (name: string) => void;
+  onToggleAutoSaveVerified: (checked: boolean) => void;
+  onToggleStrictRosterGuard: (checked: boolean) => void;
+  onToggleAllowDuplicates: (checked: boolean) => void;
   onUpdateRoster: (next: RosterCache) => void;
-  onEditUnitInSingleView: (unit: SavedUnit) => void;
-  onRemoveUnit: (name: string) => void;
+  onEditUnitInSingleView: (unit: SavedUnit, entryKey: string) => void;
+  onRemoveUnit: (entryKey: string) => void;
+  onCopyJson: () => void;
+  onExportJson: () => void;
+  onClearCache: () => void;
   showToast: (message: string, tone?: ToastTone) => void;
 }
 
@@ -93,10 +104,19 @@ const LIVE_PREVIEW_INTERVAL_MS = 66; // ~15 fps smooth preview without GPU buffe
 export function UnitListWorkspace({
   roster,
   protagonistName,
+  autoSaveVerified,
+  strictRosterGuard,
+  allowDuplicates,
   onChangeProtagonistName,
+  onToggleAutoSaveVerified,
+  onToggleStrictRosterGuard,
+  onToggleAllowDuplicates,
   onUpdateRoster,
   onEditUnitInSingleView,
   onRemoveUnit,
+  onCopyJson,
+  onExportJson,
+  onClearCache,
   showToast,
 }: UnitListWorkspaceProps) {
   // Shared viewport & digit templates (reuses the built-in 0-9 bank + optional local overrides)
@@ -117,8 +137,6 @@ export function UnitListWorkspace({
   const [showBoxes, setShowBoxes] = useState(true);
   const [autoScan, setAutoScan] = useState(true);
   const [autoScrollRecord, setAutoScrollRecord] = useState(false);
-  const [autoMerge, setAutoMerge] = useState(true);
-  const [strictRosterGuard, setStrictRosterGuard] = useState(true);
   const [selectedRow, setSelectedRow] = useState(0);
   const [calib, setCalib] = useState<UnitListCalibration>(DEFAULT_UL_CALIB);
 
@@ -170,8 +188,9 @@ export function UnitListWorkspace({
   const showBoxesRef = useRef(showBoxes);
   const autoScanRef = useRef(autoScan);
   const autoScrollRecordRef = useRef(autoScrollRecord);
-  const autoMergeRef = useRef(autoMerge);
+  const autoMergeRef = useRef(autoSaveVerified);
   const strictRosterGuardRef = useRef(strictRosterGuard);
+  const allowDuplicatesRef = useRef(allowDuplicates);
   const selectedRowRef = useRef(selectedRow);
   const vpFirstPointRef = useRef(vpFirstPoint);
   const rosterRef = useRef(roster);
@@ -187,8 +206,9 @@ export function UnitListWorkspace({
   showBoxesRef.current = showBoxes;
   autoScanRef.current = autoScan;
   autoScrollRecordRef.current = autoScrollRecord;
-  autoMergeRef.current = autoMerge;
+  autoMergeRef.current = autoSaveVerified;
   strictRosterGuardRef.current = strictRosterGuard;
+  allowDuplicatesRef.current = allowDuplicates;
   selectedRowRef.current = selectedRow;
   vpFirstPointRef.current = vpFirstPoint;
   rosterRef.current = roster;
@@ -272,23 +292,36 @@ export function UnitListWorkspace({
   }, [viewport, calib, activeTab, selectedRow, hasImage, rebuildDebugCrops]);
 
   const commitBatchRows = useCallback(
-    (result: UnitListExtractionResult, onlyValid: boolean): number => {
+    (
+      result: UnitListExtractionResult,
+      onlyValid: boolean,
+    ): { saved: number; duplicatesSkipped: number } => {
       let nextRoster = rosterRef.current;
-      let count = 0;
+      let saved = 0;
+      let duplicatesSkipped = 0;
+      const mergeOpts = { allowDuplicates: allowDuplicatesRef.current };
 
       if (result.tab === 'status') {
         for (const row of result.rows) {
           if (row.empty || row.skipped || !row.name.trim()) continue;
           if (onlyValid ? !row.valid : !row.selected) continue;
-          const res = mergeUnitStatus(nextRoster, {
-            name: row.name.trim(),
-            class: row.unitClass.trim() || 'Unknown',
-            lv: row.lv ?? 1,
-            hp: row.hp ?? 0,
-            source: 'unit-list-status',
-          });
-          nextRoster = res.roster;
-          count++;
+          const res = mergeUnitStatus(
+            nextRoster,
+            {
+              name: row.name.trim(),
+              class: row.unitClass.trim() || 'Unknown',
+              lv: row.lv ?? 1,
+              hp: row.hp ?? 0,
+              source: 'unit-list-status',
+            },
+            mergeOpts,
+          );
+          if (res.action === 'duplicate') {
+            duplicatesSkipped++;
+          } else {
+            nextRoster = res.roster;
+            saved++;
+          }
         }
       } else {
         for (const row of result.rows) {
@@ -297,25 +330,33 @@ export function UnitListWorkspace({
           const unitStats = editableStatsToUnitStats(row.stats);
           const statSum = Object.values(unitStats).reduce((a, b) => a + b, 0);
           const rating = row.rating ?? statSum;
-          const res = mergeUnitBasicStats(nextRoster, {
-            name: row.name.trim(),
-            rating,
-            stats: unitStats,
-            ratingVerified: rating > 0 && statSum === rating,
-            boostedStats: row.boostedStats,
-            source: 'unit-list-stats',
-          });
-          nextRoster = res.roster;
-          count++;
+          const res = mergeUnitBasicStats(
+            nextRoster,
+            {
+              name: row.name.trim(),
+              rating,
+              stats: unitStats,
+              ratingVerified: rating > 0 && statSum === rating,
+              boostedStats: row.boostedStats,
+              source: 'unit-list-stats',
+            },
+            mergeOpts,
+          );
+          if (res.action === 'duplicate') {
+            duplicatesSkipped++;
+          } else {
+            nextRoster = res.roster;
+            saved++;
+          }
         }
       }
 
-      if (count > 0) {
+      if (saved > 0) {
         rosterRef.current = nextRoster;
         onUpdateRoster(nextRoster);
       }
 
-      return count;
+      return { saved, duplicatesSkipped };
     },
     [onUpdateRoster],
   );
@@ -383,10 +424,11 @@ export function UnitListWorkspace({
       }
 
       if (autoMergeRef.current && validCount > 0) {
-        const mergedCount = commitBatchRows(result, true);
+        const { saved: mergedCount, duplicatesSkipped } = commitBatchRows(result, true);
         const extras: string[] = [];
         if (portraitHits > 0) extras.push(`${portraitHits} 0-OCR`);
         if (skippedCount > 0) extras.push(`${skippedCount} skipped`);
+        if (duplicatesSkipped > 0) extras.push(`${duplicatesSkipped} exact dup`);
         const suffix = extras.length > 0 ? ` (${extras.join(', ')})` : '';
 
         if (!isLiveAuto && batchQueueRef.current.length > 1) {
@@ -409,7 +451,12 @@ export function UnitListWorkspace({
         }
 
         if (validCount === scannedPopulated.length) {
-          showToast(`Merged ${mergedCount} ${tabLabel} row(s) in ${timingLabel}${suffix}`, 'success');
+          showToast(
+            mergedCount === 0 && duplicatesSkipped > 0
+              ? `All ${duplicatesSkipped} ${tabLabel} row(s) already matched cache — skipped exact duplicates.`
+              : `Merged ${mergedCount} ${tabLabel} row(s) in ${timingLabel}${suffix}`,
+            mergedCount === 0 ? 'info' : 'success',
+          );
         } else {
           showToast(
             `Merged ${mergedCount} valid row(s)${suffix} — review ${scannedPopulated.length - validCount} flagged row(s).`,
@@ -482,7 +529,7 @@ export function UnitListWorkspace({
           useTemplates: useTemplateMatchRef.current,
           strictRosterGuard: strictRosterGuardRef.current,
           nameOptions: {
-            cachedNames: Object.keys(rosterRef.current),
+            cachedNames: getUniqueCachedNames(rosterRef.current),
             protagonistName: protagonistNameRef.current,
           },
           onProgress: (msg) => setScanStatusText(msg),
@@ -613,7 +660,7 @@ export function UnitListWorkspace({
           return;
         }
         if (!autoScrollRecordRef.current) {
-          setLiveStatusLabel('Live (auto-record off)');
+          setLiveStatusLabel('Live (auto-capture off)');
           return;
         }
 
@@ -635,7 +682,7 @@ export function UnitListWorkspace({
               useTemplates: useTemplateMatchRef.current,
               strictRosterGuard: strictRosterGuardRef.current,
               nameOptions: {
-                cachedNames: Object.keys(rosterRef.current),
+                cachedNames: getUniqueCachedNames(rosterRef.current),
                 protagonistName: protagonistNameRef.current,
               },
               onProgress: (msg) => {
@@ -653,7 +700,7 @@ export function UnitListWorkspace({
       }, 200);
 
       showToast(
-        'Live screen share ready (worker & OCR warmed up). Enable "Auto-record while scrolling" to begin.',
+        'Live screen share ready (worker & OCR warmed up). Enable "Auto-capture" to begin.',
         'success',
       );
     } catch (err) {
@@ -845,12 +892,14 @@ export function UnitListWorkspace({
           const validCount = scannedPopulated.filter((r) => r.valid).length;
           const tabLabel = result.tab === 'status' ? 'Status' : 'Basic Stats';
 
-          const mergedCount = validCount > 0 ? commitBatchRows(result, true) : 0;
+          const { saved: mergedCount, duplicatesSkipped } =
+            validCount > 0 ? commitBatchRows(result, true) : { saved: 0, duplicatesSkipped: 0 };
           totalRowsMerged += mergedCount;
 
           const extras: string[] = [];
           if (portraitHits > 0) extras.push(`${portraitHits} 0-OCR`);
           if (skippedCount > 0) extras.push(`${skippedCount} skipped`);
+          if (duplicatesSkipped > 0) extras.push(`${duplicatesSkipped} exact dup`);
           const suffix = extras.length > 0 ? ` (${extras.join(', ')})` : '';
 
           if (scannedPopulated.length === 0) {
@@ -1113,8 +1162,8 @@ export function UnitListWorkspace({
 
   const handleMergeSelected = () => {
     if (!extraction) return;
-    const mergedCount = commitBatchRows(extraction, false);
-    if (mergedCount === 0) {
+    const { saved: mergedCount, duplicatesSkipped } = commitBatchRows(extraction, false);
+    if (mergedCount === 0 && duplicatesSkipped === 0) {
       showToast('Select at least one row with a Character Name to merge.', 'warn');
       return;
     }
@@ -1127,15 +1176,26 @@ export function UnitListWorkspace({
             ? {
                 ...it,
                 status: 'done',
-                summary: `${mergedCount} ${tabLabel} merged ✓`,
+                summary:
+                  mergedCount > 0
+                    ? `${mergedCount} ${tabLabel} merged ✓`
+                    : `${duplicatesSkipped} exact match (skipped)`,
                 reviewData: extraction,
               }
             : it,
         ),
       );
     }
+    if (mergedCount === 0 && duplicatesSkipped > 0) {
+      showToast(
+        `Skipped ${duplicatesSkipped} exact duplicate(s) already in cache.`,
+        'info',
+      );
+      return;
+    }
+    const dupNote = duplicatesSkipped > 0 ? ` (${duplicatesSkipped} exact duplicate skipped)` : '';
     showToast(
-      `Merged ${mergedCount} ${extraction.tab === 'status' ? 'Status' : 'Basic Stats'} row(s) into roster cache!`,
+      `Merged ${mergedCount} ${extraction.tab === 'status' ? 'Status' : 'Basic Stats'} row(s) into roster cache${dupNote}!`,
       'success',
     );
   };
@@ -1211,28 +1271,19 @@ export function UnitListWorkspace({
 
   return (
     <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* Left 7 Columns: Settings, Intake, Live Scroll Capture, Grid Preview & Row Crops */}
+      {/* Left 7 Columns: General Settings, Intake, Live Capture, Grid Preview & Row Crops */}
       <section className="lg:col-span-7 flex flex-col gap-4">
-        {/* Compact Protagonist Bar */}
-        <div className="bg-[#102026] border border-[#243f49] rounded-xl px-4 py-3 flex flex-wrap items-center gap-2.5 text-xs">
-          <label
-            htmlFor="protagonistNameInput"
-            className="font-semibold uppercase tracking-wider text-amber-300/90 text-[11px]"
-          >
-            Protagonist Name:
-          </label>
-          <input
-            id="protagonistNameInput"
-            type="text"
-            value={protagonistName}
-            onChange={(e) => onChangeProtagonistName(e.target.value)}
-            placeholder="e.g. Pikahu"
-            className="w-40 bg-[#0a1418] border border-[#274550] focus:border-amber-400 focus:outline-none rounded-lg px-2.5 py-1 text-white font-medium"
-          />
-          <span className="text-[11px] text-slate-400">
-            Preserves your avatar name across Status &amp; Basic Stats
-          </span>
-        </div>
+        <GeneralSettingsCard
+          idPrefix="unit-list"
+          protagonistName={protagonistName}
+          autoSaveVerified={autoSaveVerified}
+          strictRosterGuard={strictRosterGuard}
+          allowDuplicates={allowDuplicates}
+          onChangeProtagonistName={onChangeProtagonistName}
+          onToggleAutoSaveVerified={onToggleAutoSaveVerified}
+          onToggleStrictRosterGuard={onToggleStrictRosterGuard}
+          onToggleAllowDuplicates={onToggleAllowDuplicates}
+        />
 
         {/* Screenshot Dropzone (Paste / Drag / Browse) */}
         <Dropzone
@@ -1257,14 +1308,12 @@ export function UnitListWorkspace({
           onSelectItem={(idx) => void handleSelectBatchItem(idx)}
         />
 
-        {/* Live Scroll Capture (Web Worker + Zero-Copy Frame Transfer) */}
+        {/* Live Screen Capture (Web Worker + Zero-Copy Frame Transfer) */}
         <UnitListLiveCapturePanel
           isLive={isLive}
           liveStatusLabel={liveStatusLabel}
           detectedTab={detectedTab}
           autoScrollRecord={autoScrollRecord}
-          autoMerge={autoMerge}
-          strictRosterGuard={strictRosterGuard}
           sessionStats={sessionStats}
           videoRef={videoRef}
           onStartCapture={() => void startScreenCapture()}
@@ -1272,8 +1321,6 @@ export function UnitListWorkspace({
           onResetSession={resetLiveSession}
           onStopCapture={stopScreenCapture}
           onToggleAutoScrollRecord={setAutoScrollRecord}
-          onToggleAutoMerge={setAutoMerge}
-          onToggleStrictRosterGuard={setStrictRosterGuard}
         />
 
         {/* Unit List Grid Preview & Calibration */}
@@ -1338,6 +1385,7 @@ export function UnitListWorkspace({
         <UnitListBatchReviewCard
           extraction={extraction}
           roster={roster}
+          allowDuplicates={allowDuplicates}
           selectedRow={selectedRow}
           scanStatusText={scanStatusText}
           onSelectRow={setSelectedRow}
@@ -1357,6 +1405,9 @@ export function UnitListWorkspace({
           roster={roster}
           onEditUnit={onEditUnitInSingleView}
           onRemoveUnit={onRemoveUnit}
+          onCopyJson={onCopyJson}
+          onExportJson={onExportJson}
+          onClearCache={onClearCache}
         />
       </section>
     </main>

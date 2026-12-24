@@ -11,6 +11,7 @@ import {
 import {
   buildDebugCropItems,
   computeFrameSignature,
+  detectSingleUnitLayout,
   drawNormalizedSource,
   loadFileToNormalizedCanvas,
   renderOverlayToCanvas,
@@ -22,6 +23,7 @@ import {
   computeChecksum,
   createEmptyUnitForm,
   formStateToSavedUnit,
+  getUniqueCachedNames,
   mergeUnitFull,
   unitToFormState,
 } from '../services/rosterStore';
@@ -34,6 +36,8 @@ import type {
   OcrBadgeState,
   RosterCache,
   SavedUnit,
+  SingleUnitLayout,
+  SingleUnitLayoutMode,
   StatKey,
   ToastTone,
   UnitFormState,
@@ -43,28 +47,54 @@ import { BatchQueuePanel } from './BatchQueuePanel';
 import { DebugCropStrip } from './DebugCropStrip';
 import { DigitTemplateBankCard } from './DigitTemplateBankCard';
 import { Dropzone } from './Dropzone';
+import { GeneralSettingsCard } from './GeneralSettingsCard';
 import { LiveCapturePanel } from './LiveCapturePanel';
 import { PreviewCanvasCard } from './PreviewCanvasCard';
 import { RosterPanel } from './RosterPanel';
 import { UnitEditorCard } from './UnitEditorCard';
 
+interface SingleUnitBatchReviewData {
+  form: UnitFormState;
+  boostedStats: BoostedStatMap;
+}
+
 interface ViewStatusWorkspaceProps {
   roster: RosterCache;
   protagonistName: string;
-  pendingEditUnit: SavedUnit | null;
-  onConsumedPendingEditUnit: () => void;
+  autoSaveVerified: boolean;
+  strictRosterGuard: boolean;
+  allowDuplicates: boolean;
+  pendingEditEntry: { unit: SavedUnit; entryKey: string } | null;
+  onChangeProtagonistName: (name: string) => void;
+  onToggleAutoSaveVerified: (checked: boolean) => void;
+  onToggleStrictRosterGuard: (checked: boolean) => void;
+  onToggleAllowDuplicates: (checked: boolean) => void;
+  onConsumedPendingEditEntry: () => void;
   onUpdateRoster: (next: RosterCache) => void;
-  onRemoveUnit: (name: string) => void;
+  onRemoveUnit: (entryKey: string) => void;
+  onCopyJson: () => void;
+  onExportJson: () => void;
+  onClearCache: () => void;
   showToast: (message: string, tone?: ToastTone) => void;
 }
 
 export function ViewStatusWorkspace({
   roster,
   protagonistName,
-  pendingEditUnit,
-  onConsumedPendingEditUnit,
+  autoSaveVerified,
+  strictRosterGuard,
+  allowDuplicates,
+  pendingEditEntry,
+  onChangeProtagonistName,
+  onToggleAutoSaveVerified,
+  onToggleStrictRosterGuard,
+  onToggleAllowDuplicates,
+  onConsumedPendingEditEntry,
   onUpdateRoster,
   onRemoveUnit,
+  onCopyJson,
+  onExportJson,
+  onClearCache,
   showToast,
 }: ViewStatusWorkspaceProps) {
   // Persistent viewport & digit template state
@@ -79,10 +109,12 @@ export function ViewStatusWorkspace({
 
   // Calibration & UI options
   const [calibration, setCalibration] = useState<CalibrationSettings>(DEFAULT_CALIBRATION);
+  const [layoutMode, setLayoutMode] = useState<SingleUnitLayoutMode>('auto');
+  const [detectedLayout, setDetectedLayout] = useState<SingleUnitLayout>('view-status');
+  const activeLayout: SingleUnitLayout = layoutMode === 'auto' ? detectedLayout : layoutMode;
   const [showBoxes, setShowBoxes] = useState(true);
   const [autoScan, setAutoScan] = useState(true);
   const [autoWatch, setAutoWatch] = useState(false);
-  const [autoSave, setAutoSave] = useState(true);
   const [useTemplateMatch, setUseTemplateMatch] = useState(true);
 
   // Viewport 2-click calibration state
@@ -99,11 +131,12 @@ export function ViewStatusWorkspace({
   // Extracted unit form state
   const [unitForm, setUnitForm] = useState<UnitFormState>(() => createEmptyUnitForm());
   const [boostedStats, setBoostedStats] = useState<BoostedStatMap>({});
+  const [editingEntryKey, setEditingEntryKey] = useState<string | null>(null);
   const [hasEditedOrScanned, setHasEditedOrScanned] = useState(false);
   const [ocrBadge, setOcrBadge] = useState<OcrBadgeState>({ label: 'Ready', tone: 'idle' });
 
   // Multi-image batch queue state
-  const [batchQueue, setBatchQueue] = useState<BatchQueueItem<UnitFormState>[]>([]);
+  const [batchQueue, setBatchQueue] = useState<BatchQueueItem<SingleUnitBatchReviewData>[]>([]);
   const [activeBatchIdx, setActiveBatchIdx] = useState(0);
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const batchQueueRef = useRef(batchQueue);
@@ -129,39 +162,52 @@ export function ViewStatusWorkspace({
   // Latest-state refs for async/interval/RAF loops
   const viewportRef = useRef(viewport);
   const calibrationRef = useRef(calibration);
+  const layoutModeRef = useRef(layoutMode);
+  const detectedLayoutRef = useRef(detectedLayout);
+  const activeLayoutRef = useRef(activeLayout);
   const showBoxesRef = useRef(showBoxes);
   const vpFirstPointRef = useRef(vpFirstPoint);
   const autoScanRef = useRef(autoScan);
   const autoWatchRef = useRef(autoWatch);
-  const autoSaveRef = useRef(autoSave);
+  const autoSaveRef = useRef(autoSaveVerified);
   const rosterRef = useRef(roster);
   const protagonistNameRef = useRef(protagonistName);
+  const strictRosterGuardRef = useRef(strictRosterGuard);
+  const allowDuplicatesRef = useRef(allowDuplicates);
   const digitTemplatesRef = useRef(digitTemplates);
   const customDigitOverridesRef = useRef(customDigitOverrides);
   const useTemplateMatchRef = useRef(useTemplateMatch);
 
   viewportRef.current = viewport;
   calibrationRef.current = calibration;
+  layoutModeRef.current = layoutMode;
+  detectedLayoutRef.current = detectedLayout;
+  activeLayoutRef.current = activeLayout;
   showBoxesRef.current = showBoxes;
   vpFirstPointRef.current = vpFirstPoint;
   autoScanRef.current = autoScan;
   autoWatchRef.current = autoWatch;
-  autoSaveRef.current = autoSave;
+  autoSaveRef.current = autoSaveVerified;
   rosterRef.current = roster;
   protagonistNameRef.current = protagonistName;
+  strictRosterGuardRef.current = strictRosterGuard;
+  allowDuplicatesRef.current = allowDuplicates;
   digitTemplatesRef.current = digitTemplates;
   customDigitOverridesRef.current = customDigitOverrides;
   useTemplateMatchRef.current = useTemplateMatch;
 
   // Load a unit handed over from another mode (e.g. clicking Edit while in Unit List mode)
   useEffect(() => {
-    if (!pendingEditUnit) return;
+    if (!pendingEditEntry) return;
     setHasEditedOrScanned(true);
-    setUnitForm(unitToFormState(pendingEditUnit));
-    setBoostedStats(pendingEditUnit.boostedStats ? { ...pendingEditUnit.boostedStats } : {});
-    showToast(`Loaded ${pendingEditUnit.name} into editor.`, 'info');
-    onConsumedPendingEditUnit();
-  }, [pendingEditUnit, onConsumedPendingEditUnit, showToast]);
+    setEditingEntryKey(pendingEditEntry.entryKey);
+    setUnitForm(unitToFormState(pendingEditEntry.unit));
+    setBoostedStats(
+      pendingEditEntry.unit.boostedStats ? { ...pendingEditEntry.unit.boostedStats } : {},
+    );
+    showToast(`Loaded ${pendingEditEntry.unit.name} into editor.`, 'info');
+    onConsumedPendingEditEntry();
+  }, [pendingEditEntry, onConsumedPendingEditEntry, showToast]);
 
   const getSourceCanvas = useCallback(() => {
     if (!sourceCanvasRef.current) {
@@ -180,6 +226,23 @@ export function ViewStatusWorkspace({
     return diffCanvasRef.current;
   }, []);
 
+  const detectAndSyncLayout = useCallback((): SingleUnitLayout => {
+    const detected = detectSingleUnitLayout(getSourceCanvas(), viewportRef.current);
+    if (detected !== detectedLayoutRef.current) {
+      detectedLayoutRef.current = detected;
+      setDetectedLayout(detected);
+    }
+    const nextActive = layoutModeRef.current === 'auto' ? detected : layoutModeRef.current;
+    activeLayoutRef.current = nextActive;
+    return nextActive;
+  }, [getSourceCanvas]);
+
+  const handleChangeLayoutMode = useCallback((mode: SingleUnitLayoutMode) => {
+    layoutModeRef.current = mode;
+    activeLayoutRef.current = mode === 'auto' ? detectedLayoutRef.current : mode;
+    setLayoutMode(mode);
+  }, []);
+
   const redrawOverlay = useCallback(() => {
     const preview = previewCanvasRef.current;
     if (!preview || !hasImageRef.current) return;
@@ -190,6 +253,7 @@ export function ViewStatusWorkspace({
       calibrationRef.current,
       showBoxesRef.current,
       vpFirstPointRef.current,
+      activeLayoutRef.current,
     );
   }, [getSourceCanvas]);
 
@@ -199,28 +263,38 @@ export function ViewStatusWorkspace({
       getSourceCanvas(),
       viewportRef.current,
       calibrationRef.current,
+      activeLayoutRef.current,
     );
     setDebugCrops(crops);
   }, [getSourceCanvas]);
 
   useEffect(() => {
     redrawOverlay();
-  }, [viewport, calibration, showBoxes, vpFirstPoint, hasImage, redrawOverlay]);
+  }, [viewport, calibration, activeLayout, showBoxes, vpFirstPoint, hasImage, redrawOverlay]);
 
   useEffect(() => {
     rebuildDebugCrops();
-  }, [viewport, calibration, rebuildDebugCrops]);
+  }, [viewport, calibration, activeLayout, rebuildDebugCrops]);
 
   const autoSaveExtractedUnit = useCallback(
-    (extracted: UnitFormState): 'saved' | 'updated' | 'no-name' | 'invalid' => {
+    (
+      extracted: UnitFormState,
+      extractedBoosted: BoostedStatMap,
+      layout: SingleUnitLayout,
+    ): 'saved' | 'updated' | 'duplicate' | 'no-name' | 'invalid' => {
       const name = extracted.name.trim();
       if (!name) return 'no-name';
 
       const { isValid } = computeChecksum(extracted);
       if (!isValid) return 'invalid';
 
-      const incoming = formStateToSavedUnit(extracted, 'view-status');
-      const result = mergeUnitFull(rosterRef.current, incoming);
+      const source = layout === 'stats' ? 'stats' : 'view-status';
+      const incoming = formStateToSavedUnit(extracted, source, extractedBoosted);
+      const result = mergeUnitFull(rosterRef.current, incoming, {
+        allowDuplicates: allowDuplicatesRef.current,
+      });
+
+      if (result.action === 'duplicate') return 'duplicate';
 
       rosterRef.current = result.roster;
       onUpdateRoster(result.roster);
@@ -234,11 +308,18 @@ export function ViewStatusWorkspace({
     isScanningRef.current = true;
     setIsScanning(true);
     setHasEditedOrScanned(true);
+    setEditingEntryKey(null);
     setBoostedStats({});
     setOcrBadge({ label: 'Loading OCR...', tone: 'working' });
 
     try {
-      const extracted = await extractUnitStats(
+      const layout = detectAndSyncLayout();
+      const {
+        form: extracted,
+        boostedStats: extractedBoosted,
+        nameMatchedKnown,
+        classMatchedKnown,
+      } = await extractUnitStats(
         getSourceCanvas(),
         viewportRef.current,
         calibrationRef.current,
@@ -253,30 +334,42 @@ export function ViewStatusWorkspace({
           templates: digitTemplatesRef.current,
         },
         {
-          cachedNames: Object.keys(rosterRef.current),
+          cachedNames: getUniqueCachedNames(rosterRef.current),
           protagonistName: protagonistNameRef.current,
         },
+        layout,
       );
 
       setUnitForm(extracted);
+      setBoostedStats(extractedBoosted);
       const { isValid, sum, rating } = computeChecksum(extracted);
       const trimmedName = extracted.name.trim();
+      const strictBlockedName = strictRosterGuardRef.current && !nameMatchedKnown;
+      const strictBlockedClass = strictRosterGuardRef.current && !classMatchedKnown;
+      const passesAll = isValid && Boolean(trimmedName) && !strictBlockedName && !strictBlockedClass;
       const inQueue = batchQueueRef.current.length > 1;
       const qIdx = activeBatchIdxRef.current;
+      const reviewPayload: SingleUnitBatchReviewData = {
+        form: extracted,
+        boostedStats: extractedBoosted,
+      };
 
-      if (isValid && trimmedName) {
+      if (passesAll) {
         setOcrBadge({ label: 'Verified ✓', tone: 'verified' });
         if (autoSaveRef.current) {
-          const result = autoSaveExtractedUnit(extracted);
+          const result = autoSaveExtractedUnit(extracted, extractedBoosted, layout);
           if (inQueue) {
             setBatchQueue((prev) =>
               prev.map((it, idx) =>
                 idx === qIdx
                   ? {
                       ...it,
-                      status: 'done',
-                      summary: `${trimmedName} (Lv.${extracted.lv || '1'}) ✓`,
-                      reviewData: extracted,
+                      status: result === 'duplicate' ? 'skipped' : 'done',
+                      summary:
+                        result === 'duplicate'
+                          ? `${trimmedName} exact match (skipped)`
+                          : `${trimmedName} (Lv.${extracted.lv || '1'}) ✓`,
+                      reviewData: reviewPayload,
                     }
                   : it,
               ),
@@ -286,6 +379,8 @@ export function ViewStatusWorkspace({
             showToast(`Auto-saved ${trimmedName} to cache!`, 'success');
           } else if (result === 'updated') {
             showToast(`Updated ${trimmedName} in cache!`, 'success');
+          } else if (result === 'duplicate') {
+            showToast(`Exact match for ${trimmedName} already in cache — skipped duplicate.`, 'info');
           }
         } else {
           if (inQueue) {
@@ -296,7 +391,7 @@ export function ViewStatusWorkspace({
                       ...it,
                       status: 'calibrating',
                       summary: `${trimmedName} verified (not saved yet)`,
-                      reviewData: extracted,
+                      reviewData: reviewPayload,
                     }
                   : it,
               ),
@@ -305,7 +400,21 @@ export function ViewStatusWorkspace({
           showToast('Stats extracted and verified against Rating!', 'success');
         }
       } else {
-        setOcrBadge({ label: 'Check Stats ⚠', tone: 'warn' });
+        const reason = !trimmedName
+          ? 'Missing name'
+          : strictBlockedName
+            ? `Unknown name (${trimmedName})`
+            : strictBlockedClass
+              ? `Unknown class (${extracted.class || 'blank'})`
+              : `Mismatch ${sum}/${rating}`;
+        setOcrBadge({
+          label: strictBlockedName
+            ? 'Check Name ⚠'
+            : strictBlockedClass
+              ? 'Check Class ⚠'
+              : 'Check Stats ⚠',
+          tone: 'warn',
+        });
         if (inQueue) {
           setBatchQueue((prev) =>
             prev.map((it, idx) =>
@@ -313,14 +422,19 @@ export function ViewStatusWorkspace({
                 ? {
                     ...it,
                     status: 'needs-review',
-                    summary: !trimmedName ? 'Missing name' : `Mismatch ${sum}/${rating}`,
-                    reviewData: extracted,
+                    summary: reason,
+                    reviewData: reviewPayload,
                   }
                 : it,
             ),
           );
         }
-        showToast('Scan complete — Rating checksum mismatch; verify highlighted numbers.', 'warn');
+        showToast(
+          strictBlockedName || strictBlockedClass
+            ? `Scan paused — ${reason}. Verify or disable Strict known names & classes.`
+            : 'Scan complete — Rating checksum mismatch; verify highlighted numbers.',
+          'warn',
+        );
       }
     } catch (err) {
       console.error(err);
@@ -330,7 +444,7 @@ export function ViewStatusWorkspace({
       isScanningRef.current = false;
       setIsScanning(false);
     }
-  }, [autoSaveExtractedUnit, getSourceCanvas, showToast]);
+  }, [autoSaveExtractedUnit, detectAndSyncLayout, getSourceCanvas, showToast]);
 
   // Single-image intake (paste, drop, file picker)
   const loadSingleFileToWorkspace = useCallback(
@@ -340,6 +454,7 @@ export function ViewStatusWorkspace({
         hasImageRef.current = true;
         setHasImage(true);
         setResolutionText(`${dims.width}×${dims.height} → 1080p`);
+        detectAndSyncLayout();
         redrawOverlay();
         rebuildDebugCrops();
         if (triggerAutoScan && autoScanRef.current) {
@@ -350,7 +465,14 @@ export function ViewStatusWorkspace({
         showToast(`Could not load ${file.name}.`, 'error');
       }
     },
-    [getSourceCanvas, rebuildDebugCrops, redrawOverlay, runExtractionPipeline, showToast],
+    [
+      detectAndSyncLayout,
+      getSourceCanvas,
+      rebuildDebugCrops,
+      redrawOverlay,
+      runExtractionPipeline,
+      showToast,
+    ],
   );
 
   const handleImageFile = useCallback(
@@ -394,7 +516,7 @@ export function ViewStatusWorkspace({
   const handleImageFiles = useCallback(
     (files: File[]) => {
       stopScreenCapture();
-      const queue = createBatchQueue<UnitFormState>(files);
+      const queue = createBatchQueue<SingleUnitBatchReviewData>(files);
       batchQueueRef.current = queue;
       activeBatchIdxRef.current = 0;
       setBatchQueue(queue);
@@ -418,11 +540,11 @@ export function ViewStatusWorkspace({
       await loadSingleFileToWorkspace(item.file, false);
       if (item.reviewData) {
         setHasEditedOrScanned(true);
-        setBoostedStats({});
-        setUnitForm(item.reviewData);
-        const { isValid } = computeChecksum(item.reviewData);
+        setBoostedStats(item.reviewData.boostedStats);
+        setUnitForm(item.reviewData.form);
+        const { isValid } = computeChecksum(item.reviewData.form);
         setOcrBadge(
-          isValid && item.reviewData.name.trim()
+          isValid && item.reviewData.form.name.trim()
             ? { label: 'Verified ✓', tone: 'verified' }
             : { label: 'Check Stats ⚠', tone: 'warn' },
         );
@@ -464,11 +586,18 @@ export function ViewStatusWorkspace({
           hasImageRef.current = true;
           setHasImage(true);
           setResolutionText(`${dims.width}×${dims.height} → 1080p`);
+          const layout = detectAndSyncLayout();
           redrawOverlay();
 
           setBoostedStats({});
+          setEditingEntryKey(null);
           setHasEditedOrScanned(true);
-          const extracted = await extractUnitStats(
+          const {
+            form: extracted,
+            boostedStats: extractedBoosted,
+            nameMatchedKnown,
+            classMatchedKnown,
+          } = await extractUnitStats(
             getSourceCanvas(),
             viewportRef.current,
             calibrationRef.current,
@@ -484,46 +613,86 @@ export function ViewStatusWorkspace({
               templates: digitTemplatesRef.current,
             },
             {
-              cachedNames: Object.keys(rosterRef.current),
+              cachedNames: getUniqueCachedNames(rosterRef.current),
               protagonistName: protagonistNameRef.current,
             },
+            layout,
           );
 
           setUnitForm(extracted);
+          setBoostedStats(extractedBoosted);
+          const reviewPayload: SingleUnitBatchReviewData = {
+            form: extracted,
+            boostedStats: extractedBoosted,
+          };
           const { isValid, sum, rating } = computeChecksum(extracted);
           const trimmedName = extracted.name.trim();
+          const strictBlockedName = strictRosterGuardRef.current && !nameMatchedKnown;
+          const strictBlockedClass = strictRosterGuardRef.current && !classMatchedKnown;
 
-          if (isValid && trimmedName) {
-            const incoming = formStateToSavedUnit(extracted, 'view-status');
-            const merged = mergeUnitFull(rosterRef.current, incoming);
-            rosterRef.current = merged.roster;
-            onUpdateRoster(merged.roster);
-            savedCount++;
+          if (isValid && trimmedName && !strictBlockedName && !strictBlockedClass) {
+            const source = layout === 'stats' ? 'stats' : 'view-status';
+            const incoming = formStateToSavedUnit(extracted, source, extractedBoosted);
+            const merged = mergeUnitFull(rosterRef.current, incoming, {
+              allowDuplicates: allowDuplicatesRef.current,
+            });
             setOcrBadge({ label: 'Verified ✓', tone: 'verified' });
-            setBatchQueue((prev) =>
-              prev.map((it, idx) =>
-                idx === i
-                  ? {
-                      ...it,
-                      status: 'done',
-                      summary: `${merged.unit.name} (Lv.${merged.unit.lv}) ✓`,
-                      reviewData: extracted,
-                    }
-                  : it,
-              ),
-            );
+            if (merged.action === 'duplicate') {
+              setBatchQueue((prev) =>
+                prev.map((it, idx) =>
+                  idx === i
+                    ? {
+                        ...it,
+                        status: 'skipped',
+                        summary: `${merged.unit.name} exact match (skipped)`,
+                        reviewData: reviewPayload,
+                      }
+                    : it,
+                ),
+              );
+            } else {
+              rosterRef.current = merged.roster;
+              onUpdateRoster(merged.roster);
+              savedCount++;
+              setBatchQueue((prev) =>
+                prev.map((it, idx) =>
+                  idx === i
+                    ? {
+                        ...it,
+                        status: 'done',
+                        summary: `${merged.unit.name} (Lv.${merged.unit.lv}) ✓`,
+                        reviewData: reviewPayload,
+                      }
+                    : it,
+                ),
+              );
+            }
           } else {
             reviewCount++;
             if (firstReviewIdx === -1) firstReviewIdx = i;
-            setOcrBadge({ label: 'Check Stats ⚠', tone: 'warn' });
+            const reason = !trimmedName
+              ? 'Missing name'
+              : strictBlockedName
+                ? `Unknown name (${trimmedName})`
+                : strictBlockedClass
+                  ? `Unknown class (${extracted.class || 'blank'})`
+                  : `Mismatch ${sum}/${rating}`;
+            setOcrBadge({
+              label: strictBlockedName
+                ? 'Check Name ⚠'
+                : strictBlockedClass
+                  ? 'Check Class ⚠'
+                  : 'Check Stats ⚠',
+              tone: 'warn',
+            });
             setBatchQueue((prev) =>
               prev.map((it, idx) =>
                 idx === i
                   ? {
                       ...it,
                       status: 'needs-review',
-                      summary: !trimmedName ? 'Missing name' : `Mismatch ${sum}/${rating}`,
-                      reviewData: extracted,
+                      summary: reason,
+                      reviewData: reviewPayload,
                     }
                   : it,
               ),
@@ -559,7 +728,8 @@ export function ViewStatusWorkspace({
         setActiveBatchIdx(firstReviewIdx);
         await loadSingleFileToWorkspace(target.file, false);
         if (target.reviewData) {
-          setUnitForm(target.reviewData);
+          setUnitForm(target.reviewData.form);
+          setBoostedStats(target.reviewData.boostedStats);
           setOcrBadge({ label: 'Check Stats ⚠', tone: 'warn' });
         }
       }
@@ -572,6 +742,7 @@ export function ViewStatusWorkspace({
       showToast(`Batch complete: ${savedCount} unit(s) verified and saved!`, 'success');
     }
   }, [
+    detectAndSyncLayout,
     getSourceCanvas,
     isBatchRunning,
     loadSingleFileToWorkspace,
@@ -612,6 +783,7 @@ export function ViewStatusWorkspace({
         videoTrack.addEventListener('ended', stopScreenCapture);
       }
 
+      let frameCount = 0;
       const loop = () => {
         if (!mediaStreamRef.current || !videoRef.current) return;
         const v = videoRef.current;
@@ -620,7 +792,11 @@ export function ViewStatusWorkspace({
           if (!hasImageRef.current) {
             hasImageRef.current = true;
             setHasImage(true);
+            detectAndSyncLayout();
+          } else if (frameCount % 30 === 0) {
+            detectAndSyncLayout();
           }
+          frameCount++;
           setResolutionText(`LIVE ${v.videoWidth}×${v.videoHeight}`);
           redrawOverlay();
         }
@@ -642,7 +818,13 @@ export function ViewStatusWorkspace({
         ) {
           return;
         }
-        const sig = computeFrameSignature(getSourceCanvas(), getDiffCanvas(), viewportRef.current);
+        const liveLayout = detectAndSyncLayout();
+        const sig = computeFrameSignature(
+          getSourceCanvas(),
+          getDiffCanvas(),
+          viewportRef.current,
+          liveLayout,
+        );
         if (lastSignatureRef.current && signatureDiff(lastSignatureRef.current, sig) > 6.5) {
           rebuildDebugCrops();
           void runExtractionPipeline();
@@ -656,6 +838,7 @@ export function ViewStatusWorkspace({
       showToast('Screen share cancelled.', 'info');
     }
   }, [
+    detectAndSyncLayout,
     getDiffCanvas,
     getSourceCanvas,
     rebuildDebugCrops,
@@ -671,17 +854,24 @@ export function ViewStatusWorkspace({
     drawNormalizedSource(getSourceCanvas(), video);
     hasImageRef.current = true;
     setHasImage(true);
+    detectAndSyncLayout();
     redrawOverlay();
     rebuildDebugCrops();
     void runExtractionPipeline();
-  }, [getSourceCanvas, rebuildDebugCrops, redrawOverlay, runExtractionPipeline]);
+  }, [detectAndSyncLayout, getSourceCanvas, rebuildDebugCrops, redrawOverlay, runExtractionPipeline]);
 
   // Viewport calibration actions
-  const applyViewport = useCallback((next: ViewportRect) => {
-    viewportRef.current = next;
-    setViewport(next);
-    persistViewport(next);
-  }, []);
+  const applyViewport = useCallback(
+    (next: ViewportRect) => {
+      viewportRef.current = next;
+      setViewport(next);
+      persistViewport(next);
+      if (hasImageRef.current) {
+        detectAndSyncLayout();
+      }
+    },
+    [detectAndSyncLayout],
+  );
 
   const handleAutoDetectVp = useCallback(() => {
     if (!hasImageRef.current) {
@@ -766,9 +956,20 @@ export function ViewStatusWorkspace({
       return;
     }
     const incoming = formStateToSavedUnit(unitForm, 'manual', boostedStats);
-    const result = mergeUnitFull(rosterRef.current, incoming);
+    const result = mergeUnitFull(rosterRef.current, incoming, {
+      allowDuplicates: allowDuplicatesRef.current,
+      targetKey: editingEntryKey,
+    });
+    if (result.action === 'duplicate') {
+      showToast(
+        `Exact match for ${result.unit.name} already in cache — no duplicate created.`,
+        'info',
+      );
+      return;
+    }
     rosterRef.current = result.roster;
     onUpdateRoster(result.roster);
+    setEditingEntryKey(result.entryKey);
     if (batchQueueRef.current.length > 1) {
       const qIdx = activeBatchIdxRef.current;
       setBatchQueue((prev) =>
@@ -778,24 +979,27 @@ export function ViewStatusWorkspace({
                 ...it,
                 status: 'done',
                 summary: `${result.unit.name} (Lv.${result.unit.lv}) ✓`,
-                reviewData: unitForm,
+                reviewData: { form: unitForm, boostedStats },
               }
             : it,
         ),
       );
     }
     showToast(
-      `Saved ${result.unit.name} (${result.unit.class}, Lv.${result.unit.lv}) to localStorage.`,
+      result.action === 'created'
+        ? `Saved ${result.entryKey} (${result.unit.class}, Lv.${result.unit.lv}) to localStorage.`
+        : `Updated ${result.entryKey} (${result.unit.class}, Lv.${result.unit.lv}) in localStorage.`,
       'success',
     );
-  }, [boostedStats, onUpdateRoster, showToast, unitForm]);
+  }, [boostedStats, editingEntryKey, onUpdateRoster, showToast, unitForm]);
 
   const handleEditUnit = useCallback(
-    (unit: SavedUnit) => {
+    (unit: SavedUnit, entryKey: string) => {
       setHasEditedOrScanned(true);
+      setEditingEntryKey(entryKey);
       setUnitForm(unitToFormState(unit));
       setBoostedStats(unit.boostedStats ? { ...unit.boostedStats } : {});
-      showToast(`Loaded ${unit.name} into editor.`, 'info');
+      showToast(`Loaded ${entryKey} into editor.`, 'info');
     },
     [showToast],
   );
@@ -813,6 +1017,7 @@ export function ViewStatusWorkspace({
       calibrationRef.current,
       unitForm,
       customDigitOverridesRef.current,
+      activeLayoutRef.current,
     );
 
     customDigitOverridesRef.current = nextOverrides;
@@ -861,8 +1066,20 @@ export function ViewStatusWorkspace({
 
   return (
     <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* Left 7 Columns: Screenshot Intake, Visual ROI Overlay & Preprocessed Patches */}
+      {/* Left 7 Columns: General Settings, Screenshot Intake, Live Capture & Preview */}
       <section className="lg:col-span-7 flex flex-col gap-4">
+        <GeneralSettingsCard
+          idPrefix="view-status"
+          protagonistName={protagonistName}
+          autoSaveVerified={autoSaveVerified}
+          strictRosterGuard={strictRosterGuard}
+          allowDuplicates={allowDuplicates}
+          onChangeProtagonistName={onChangeProtagonistName}
+          onToggleAutoSaveVerified={onToggleAutoSaveVerified}
+          onToggleStrictRosterGuard={onToggleStrictRosterGuard}
+          onToggleAllowDuplicates={onToggleAllowDuplicates}
+        />
+
         <Dropzone
           onImageFile={handleImageFile}
           onImageFiles={handleImageFiles}
@@ -887,13 +1104,11 @@ export function ViewStatusWorkspace({
         <LiveCapturePanel
           isLive={isLive}
           autoWatch={autoWatch}
-          autoSave={autoSave}
           videoRef={videoRef}
           onStartCapture={() => void startScreenCapture()}
           onCaptureFrame={handleCaptureFrame}
           onStopCapture={stopScreenCapture}
           onToggleAutoWatch={setAutoWatch}
-          onToggleAutoSave={setAutoSave}
         />
 
         <PreviewCanvasCard
@@ -902,6 +1117,9 @@ export function ViewStatusWorkspace({
           resolutionText={resolutionText}
           viewport={viewport}
           vpClickStep={vpClickStep}
+          layoutMode={layoutMode}
+          detectedLayout={detectedLayout}
+          activeLayout={activeLayout}
           showBoxes={showBoxes}
           autoScan={autoScan}
           isScanning={isScanning}
@@ -910,6 +1128,7 @@ export function ViewStatusWorkspace({
           onStartManualVp={handleStartManualVp}
           onCancelManualVp={handleCancelManualVp}
           onResetVp={handleResetVp}
+          onChangeLayoutMode={handleChangeLayoutMode}
           onCanvasClick={handleCanvasClick}
           onToggleShowBoxes={setShowBoxes}
           onToggleAutoScan={setAutoScan}
@@ -948,6 +1167,9 @@ export function ViewStatusWorkspace({
           roster={roster}
           onEditUnit={handleEditUnit}
           onRemoveUnit={onRemoveUnit}
+          onCopyJson={onCopyJson}
+          onExportJson={onExportJson}
+          onClearCache={onClearCache}
         />
       </section>
     </main>

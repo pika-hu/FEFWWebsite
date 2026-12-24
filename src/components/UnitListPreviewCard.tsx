@@ -190,7 +190,7 @@ export function UnitListPreviewCard({
               onChange={(e) => onToggleAutoScan(e.target.checked)}
               className="accent-amber-400 rounded"
             />
-            Auto-Scan
+            Auto-Scan on Load
           </label>
           <button
             type="button"

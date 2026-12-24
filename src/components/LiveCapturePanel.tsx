@@ -3,25 +3,21 @@ import type { RefObject } from 'react';
 interface LiveCapturePanelProps {
   isLive: boolean;
   autoWatch: boolean;
-  autoSave: boolean;
   videoRef: RefObject<HTMLVideoElement | null>;
   onStartCapture: () => void;
   onCaptureFrame: () => void;
   onStopCapture: () => void;
   onToggleAutoWatch: (checked: boolean) => void;
-  onToggleAutoSave: (checked: boolean) => void;
 }
 
 export function LiveCapturePanel({
   isLive,
   autoWatch,
-  autoSave,
   videoRef,
   onStartCapture,
   onCaptureFrame,
   onStopCapture,
   onToggleAutoWatch,
-  onToggleAutoSave,
 }: LiveCapturePanelProps) {
   return (
     <div className="bg-[#102026] border border-[#243f49] rounded-xl p-3 sm:p-4 flex flex-col gap-3">
@@ -33,7 +29,7 @@ export function LiveCapturePanel({
             }`}
           />
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-200">
-            Live Screen Capture (OBS / Capture Card)
+            Live Screen Capture
           </span>
           <span className="text-[11px] text-slate-400">
             {isLive ? 'Live' : 'Disconnected'}
@@ -69,29 +65,18 @@ export function LiveCapturePanel({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-[#1e353e] text-xs text-slate-300">
-        <div className="flex flex-wrap items-center gap-4">
-          <label className="flex items-center gap-2 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={autoWatch}
-              onChange={(e) => onToggleAutoWatch(e.target.checked)}
-              className="accent-amber-400 rounded"
-            />
-            <span>Auto-detect character change &amp; scan</span>
-          </label>
-          <label
-            className="flex items-center gap-2 cursor-pointer select-none"
-            title="Automatically saves verified entries (Sum = Rating), overwriting existing cached data for that character"
-          >
-            <input
-              type="checkbox"
-              checked={autoSave}
-              onChange={(e) => onToggleAutoSave(e.target.checked)}
-              className="accent-emerald-400 rounded"
-            />
-            <span className="text-emerald-300/90">Auto-save verified (overwrites existing)</span>
-          </label>
-        </div>
+        <label
+          className="flex items-center gap-2 cursor-pointer select-none"
+          title="Automatically detects when the displayed character changes and runs OCR"
+        >
+          <input
+            type="checkbox"
+            checked={autoWatch}
+            onChange={(e) => onToggleAutoWatch(e.target.checked)}
+            className="accent-amber-400 rounded"
+          />
+          <span>Auto-capture</span>
+        </label>
         <span className="text-[11px] text-slate-400">
           Tip: In OBS, right-click your Capture Card source →{' '}
           <span className="text-slate-200">Windowed Projector (Source)</span>

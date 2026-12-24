@@ -1,10 +1,13 @@
 import { createScheduler, createWorker, PSM, type Scheduler, type Worker } from 'tesseract.js';
-import { BASE_ROIS } from '../data/rois';
+import { getSingleUnitRois } from '../data/rois';
 import type {
+  BoostedStatMap,
   CalibrationSettings,
   DigitTemplateBank,
   RoiDef,
   RoiKey,
+  SingleUnitLayout,
+  StatKey,
   UnitFormState,
   ViewportRect,
 } from '../types/unit';
@@ -13,12 +16,14 @@ import {
   decodeTemplateVectors,
   matchNumberWithTemplates,
 } from './digitTemplates';
-import { buildPreprocessedPatch, getAdjustedRoi } from './imagePrep';
+import { buildSingleUnitPatch, getAdjustedRoi } from './imagePrep';
 import {
-  resolveCharacterName,
-  resolveClassName,
+  cleanAlphaText,
+  resolveCharacterNameDetailed,
+  resolveClassNameDetailed,
   type NameResolutionOptions,
 } from './nameMatcher';
+import { normalizeBoostedStats } from './rosterStore';
 
 let persistentWorker: Worker | null = null;
 let alphaSchedulerPromise: Promise<Scheduler> | null = null;
@@ -105,6 +110,13 @@ export interface TemplateMatchOptions {
   templates: DigitTemplateBank;
 }
 
+export interface SingleUnitExtractionResult {
+  form: UnitFormState;
+  boostedStats: BoostedStatMap;
+  nameMatchedKnown: boolean;
+  classMatchedKnown: boolean;
+}
+
 export async function extractUnitStats(
   sourceCanvas: HTMLCanvasElement,
   viewport: ViewportRect,
@@ -112,9 +124,11 @@ export async function extractUnitStats(
   callbacks: ExtractionCallbacks,
   templateOptions?: TemplateMatchOptions,
   nameOptions?: NameResolutionOptions,
-): Promise<UnitFormState> {
+  layout: SingleUnitLayout = 'view-status',
+): Promise<SingleUnitExtractionResult> {
   callbacks.onStatus('Loading OCR...', 'working');
   const worker = await getOcrWorker();
+  const rois = getSingleUnitRois(layout);
 
   const extracted: UnitFormState = {
     name: '',
@@ -132,6 +146,8 @@ export async function extractUnitStats(
     cha: '',
   };
 
+  const rawBoosted: BoostedStatMap = {};
+
   // 1. Scan Numeric Fields First (Template Matching if enabled, with Tesseract fallback)
   const useTpl =
     Boolean(templateOptions?.enabled) &&
@@ -144,13 +160,19 @@ export async function extractUnitStats(
 
   let numericParamsConfigured = false;
 
-  for (const [key, baseRoi] of Object.entries(BASE_ROIS) as [RoiKey, RoiDef][]) {
+  for (const [key, baseRoi] of Object.entries(rois) as [RoiKey, RoiDef][]) {
     if (baseRoi.kind !== 'num') continue;
-    const patch = buildPreprocessedPatch(
+    const { canvas: patch, isBoosted } = buildSingleUnitPatch(
       sourceCanvas,
       getAdjustedRoi(baseRoi, viewport, calibration),
+      key,
+      layout,
       calibration.threshold,
     );
+
+    if (isBoosted && key !== 'lv' && key !== 'hp') {
+      rawBoosted[key as StatKey | 'rating'] = true;
+    }
 
     let parsedNum: number | null = null;
 
@@ -194,25 +216,54 @@ export async function extractUnitStats(
 
   // Name
   callbacks.onStatus('Reading Name...', 'working');
-  const namePatch = buildPreprocessedPatch(
+  const { canvas: namePatch } = buildSingleUnitPatch(
     sourceCanvas,
-    getAdjustedRoi(BASE_ROIS.name, viewport, calibration),
+    getAdjustedRoi(rois.name, viewport, calibration),
+    'name',
+    layout,
     calibration.threshold,
   );
   const nameRes = await worker.recognize(namePatch);
-  extracted.name = resolveCharacterName(nameRes.data.text, nameOptions);
+  let resolvedName = resolveCharacterNameDetailed(nameRes.data.text, nameOptions);
+
+  // Belt-and-suspenders guard on Stats screen: if faint epithet leaked through on a dim capture,
+  // check the leftmost 1-2 tokens against the known/protagonist/cached name list.
+  if (layout === 'stats' && !resolvedName.matchedKnown) {
+    const tokens = cleanAlphaText(nameRes.data.text).split(' ').filter(Boolean);
+    if (tokens.length >= 2) {
+      const firstOne = resolveCharacterNameDetailed(tokens[0], nameOptions);
+      if (firstOne.matchedKnown) {
+        resolvedName = firstOne;
+      } else if (tokens.length >= 3) {
+        const firstTwo = resolveCharacterNameDetailed(tokens.slice(0, 2).join(' '), nameOptions);
+        if (firstTwo.matchedKnown) {
+          resolvedName = firstTwo;
+        }
+      }
+    }
+  }
+
+  extracted.name = resolvedName.name;
   callbacks.onField('name', extracted.name);
 
   // Class (strip any 1-char stray artifact if flanking icon touches edge)
   callbacks.onStatus('Reading Class...', 'working');
-  const classPatch = buildPreprocessedPatch(
+  const { canvas: classPatch } = buildSingleUnitPatch(
     sourceCanvas,
-    getAdjustedRoi(BASE_ROIS.class, viewport, calibration),
+    getAdjustedRoi(rois.class, viewport, calibration),
+    'class',
+    layout,
     calibration.threshold,
   );
   const classRes = await worker.recognize(classPatch);
-  extracted.class = resolveClassName(classRes.data.text);
+  const resolvedClass = resolveClassNameDetailed(classRes.data.text);
+  extracted.class = resolvedClass.name;
   callbacks.onField('class', extracted.class);
 
-  return extracted;
+  return {
+    form: extracted,
+    boostedStats: normalizeBoostedStats(rawBoosted) ?? {},
+    nameMatchedKnown: resolvedName.matchedKnown,
+    classMatchedKnown: resolvedClass.matchedKnown,
+  };
 }
