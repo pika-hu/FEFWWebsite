@@ -15,7 +15,7 @@ import {
   loadCustomDigitOverrides,
   saveCustomDigitOverrides,
 } from '../services/digitTemplates';
-import { drawNormalizedSource } from '../services/imagePrep';
+import { drawNormalizedSource, loadFileToNormalizedCanvas } from '../services/imagePrep';
 import { warmupAlphaOcrScheduler } from '../services/ocr';
 import {
   mergeUnitBasicStats,
@@ -46,6 +46,7 @@ import {
   loadSavedViewport,
   persistViewport,
 } from '../services/viewport';
+import { createBatchQueue, type BatchQueueItem } from '../types/batch';
 import type {
   DigitTemplateBank,
   RosterCache,
@@ -54,6 +55,7 @@ import type {
   ToastTone,
   ViewportRect,
 } from '../types/unit';
+import { BatchQueuePanel } from './BatchQueuePanel';
 import { DigitTemplateBankCard } from './DigitTemplateBankCard';
 import { Dropzone } from './Dropzone';
 import { RosterPanel } from './RosterPanel';
@@ -134,6 +136,16 @@ export function UnitListWorkspace({
   const [scanStatusText, setScanStatusText] = useState('Ready');
   const [debugCrops, setDebugCrops] = useState<UnitListDebugCropItem[]>([]);
   const [extraction, setExtraction] = useState<UnitListExtractionResult | null>(null);
+
+  // Multi-image batch queue state
+  const [batchQueue, setBatchQueue] = useState<BatchQueueItem<UnitListExtractionResult>[]>([]);
+  const [activeBatchIdx, setActiveBatchIdx] = useState(0);
+  const [isBatchRunning, setIsBatchRunning] = useState(false);
+  const batchQueueRef = useRef(batchQueue);
+  const activeBatchIdxRef = useRef(activeBatchIdx);
+  const cancelBatchRef = useRef(false);
+  batchQueueRef.current = batchQueue;
+  activeBatchIdxRef.current = activeBatchIdx;
 
   // DOM, canvas & worker refs
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -377,6 +389,25 @@ export function UnitListWorkspace({
         if (skippedCount > 0) extras.push(`${skippedCount} skipped`);
         const suffix = extras.length > 0 ? ` (${extras.join(', ')})` : '';
 
+        if (!isLiveAuto && batchQueueRef.current.length > 1) {
+          const qIdx = activeBatchIdxRef.current;
+          setBatchQueue((prev) =>
+            prev.map((it, idx) =>
+              idx === qIdx
+                ? {
+                    ...it,
+                    status: validCount === scannedPopulated.length ? 'done' : 'needs-review',
+                    summary:
+                      validCount === scannedPopulated.length
+                        ? `${mergedCount} ${tabLabel} ✓${suffix}`
+                        : `${mergedCount}/${scannedPopulated.length} merged • ${scannedPopulated.length - validCount} flagged`,
+                    reviewData: result,
+                  }
+                : it,
+            ),
+          );
+        }
+
         if (validCount === scannedPopulated.length) {
           showToast(`Merged ${mergedCount} ${tabLabel} row(s) in ${timingLabel}${suffix}`, 'success');
         } else {
@@ -386,8 +417,38 @@ export function UnitListWorkspace({
           );
         }
       } else if (validCount === scannedPopulated.length && scannedPopulated.length > 0) {
+        if (!isLiveAuto && batchQueueRef.current.length > 1) {
+          const qIdx = activeBatchIdxRef.current;
+          setBatchQueue((prev) =>
+            prev.map((it, idx) =>
+              idx === qIdx
+                ? {
+                    ...it,
+                    status: 'calibrating',
+                    summary: `${validCount} ${tabLabel} ready (not merged yet)`,
+                    reviewData: result,
+                  }
+                : it,
+            ),
+          );
+        }
         showToast(`Extracted ${validCount} ${tabLabel} rows in ${timingLabel}!`, 'success');
       } else if (scannedPopulated.length > 0) {
+        if (!isLiveAuto && batchQueueRef.current.length > 1) {
+          const qIdx = activeBatchIdxRef.current;
+          setBatchQueue((prev) =>
+            prev.map((it, idx) =>
+              idx === qIdx
+                ? {
+                    ...it,
+                    status: 'needs-review',
+                    summary: `${validCount}/${scannedPopulated.length} valid • ${scannedPopulated.length - validCount} flagged`,
+                    reviewData: result,
+                  }
+                : it,
+            ),
+          );
+        }
         showToast(
           `Extracted ${scannedPopulated.length} rows (${validCount} valid) — review highlighted rows.`,
           'warn',
@@ -472,6 +533,7 @@ export function UnitListWorkspace({
 
   useEffect(() => {
     return () => {
+      cancelBatchRef.current = true;
       stopScreenCapture();
       visionClientRef.current?.dispose();
       visionClientRef.current = null;
@@ -620,33 +682,277 @@ export function UnitListWorkspace({
     void runStaticOrManualScan();
   }, [getSourceCanvas, rebuildDebugCrops, redrawOverlay, runStaticOrManualScan]);
 
-  // --- STATIC SCREENSHOT INTAKE ---
+  // --- STATIC & BATCH SCREENSHOT INTAKE ---
+  const loadSingleFileToWorkspace = useCallback(
+    async (file: File, triggerAutoScan: boolean) => {
+      try {
+        const dims = await loadFileToNormalizedCanvas(file, getSourceCanvas());
+        hasImageRef.current = true;
+        setHasImage(true);
+        setExtraction(null);
+        setResolutionText(`${dims.width}×${dims.height} → 1080p`);
+        redrawOverlay();
+        rebuildDebugCrops();
+        if (triggerAutoScan && autoScanRef.current) {
+          void runStaticOrManualScan();
+        }
+      } catch (err) {
+        console.error(err);
+        showToast(`Could not load ${file.name}.`, 'error');
+      }
+    },
+    [getSourceCanvas, rebuildDebugCrops, redrawOverlay, runStaticOrManualScan, showToast],
+  );
+
   const handleImageFile = useCallback(
     (file: File) => {
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        const result = ev.target?.result;
-        if (typeof result !== 'string') return;
-        const img = new Image();
-        img.onload = () => {
-          drawNormalizedSource(getSourceCanvas(), img);
+      setBatchQueue([]);
+      setActiveBatchIdx(0);
+      void loadSingleFileToWorkspace(file, true);
+    },
+    [loadSingleFileToWorkspace],
+  );
+
+  const handleImageFiles = useCallback(
+    (files: File[]) => {
+      stopScreenCapture();
+      visionClientRef.current?.resetSession();
+      const queue = createBatchQueue<UnitListExtractionResult>(files);
+      batchQueueRef.current = queue;
+      activeBatchIdxRef.current = 0;
+      setBatchQueue(queue);
+      setActiveBatchIdx(0);
+      showToast(
+        `Queued ${queue.length} Unit List screenshots — verify Image 1, then click Run Batch.`,
+        'info',
+      );
+      void loadSingleFileToWorkspace(queue[0].file, true);
+    },
+    [loadSingleFileToWorkspace, showToast, stopScreenCapture],
+  );
+
+  const handleSelectBatchItem = useCallback(
+    async (index: number) => {
+      if (isBatchRunning) return;
+      const item = batchQueueRef.current[index];
+      if (!item) return;
+      activeBatchIdxRef.current = index;
+      setActiveBatchIdx(index);
+      await loadSingleFileToWorkspace(item.file, false);
+      if (item.reviewData) {
+        activeTabRef.current = item.reviewData.tab;
+        setActiveTab(item.reviewData.tab);
+        setExtraction(item.reviewData);
+        const pop = item.reviewData.rows.filter((r) => !r.empty && !r.skipped);
+        const val = pop.filter((r) => r.valid).length;
+        setScanStatusText(`${val} / ${pop.length} valid (from batch)`);
+      }
+    },
+    [isBatchRunning, loadSingleFileToWorkspace],
+  );
+
+  const handleRunBatch = useCallback(async () => {
+    if (isBatchRunning || isScanningRef.current) return;
+    const queue = batchQueueRef.current;
+    if (queue.length <= 1) return;
+
+    cancelBatchRef.current = false;
+    setIsBatchRunning(true);
+    isScanningRef.current = true;
+    setIsScanning(true);
+
+    let totalRowsMerged = 0;
+    let totalImagesDone = 0;
+    let reviewImages = 0;
+    let firstReviewIdx = -1;
+
+    try {
+      const client = getVisionClient();
+      setScanStatusText('Warming up vision worker & OCR pool...');
+      await Promise.all([client.init(digitTemplatesRef.current), warmupAlphaOcrScheduler()]);
+
+      for (let i = 0; i < queue.length; i++) {
+        if (cancelBatchRef.current) break;
+        const item = batchQueueRef.current[i];
+        if (!item || item.status === 'done' || item.status === 'skipped') continue;
+
+        activeBatchIdxRef.current = i;
+        setActiveBatchIdx(i);
+        setBatchQueue((prev) =>
+          prev.map((it, idx) =>
+            idx === i ? { ...it, status: 'processing', summary: 'Scanning...' } : it,
+          ),
+        );
+
+        try {
+          const dims = await loadFileToNormalizedCanvas(item.file, getSourceCanvas());
           hasImageRef.current = true;
           setHasImage(true);
-          setExtraction(null);
-          setResolutionText(`${img.width}×${img.height} → 1080p`);
+          setResolutionText(`${dims.width}×${dims.height} → 1080p`);
           redrawOverlay();
-          rebuildDebugCrops();
 
-          if (autoScanRef.current) {
-            void runStaticOrManualScan();
+          const frozenBitmap = await createImageBitmap(getSourceCanvas());
+          const outcome = await client.processFrame({
+            frame: frozenBitmap,
+            tabMode: tabModeRef.current,
+            viewport: viewportRef.current,
+            offsetX: calibRef.current.offsetX,
+            offsetY: calibRef.current.offsetY,
+            contrastDelta: calibRef.current.contrastDelta,
+            forceCapture: false,
+            skipSettleCheck: true,
+            useTemplates: useTemplateMatchRef.current,
+            strictRosterGuard: strictRosterGuardRef.current,
+            nameOptions: {
+              cachedNames: Object.keys(rosterRef.current),
+              protagonistName: protagonistNameRef.current,
+            },
+            onProgress: (msg) => setScanStatusText(`[${i + 1}/${queue.length}] ${msg}`),
+          });
+
+          setDetectedTab(outcome.detectedTab);
+
+          if (outcome.kind === 'status') {
+            const reason =
+              outcome.status === 'all-recorded'
+                ? 'All rows already recorded'
+                : outcome.detectedTab === 'skills'
+                  ? 'Ignored Skills tab'
+                  : outcome.detectedTab === 'combat'
+                    ? 'Ignored Combat Stats tab'
+                    : 'Not a Status/Basic Stats screen';
+            setBatchQueue((prev) =>
+              prev.map((it, idx) =>
+                idx === i ? { ...it, status: 'skipped', summary: reason } : it,
+              ),
+            );
+            continue;
           }
-        };
-        img.src = result;
-      };
-      reader.readAsDataURL(file);
-    },
-    [getSourceCanvas, rebuildDebugCrops, redrawOverlay, runStaticOrManualScan],
-  );
+
+          const { result, portraitHits, verifiedPortraitBindings } = outcome;
+          if (activeTabRef.current !== result.tab) {
+            activeTabRef.current = result.tab;
+            setActiveTab(result.tab);
+          }
+
+          if (verifiedPortraitBindings.length > 0) {
+            client.bindPortraits(verifiedPortraitBindings);
+          }
+
+          setExtraction(result);
+          const skippedCount = result.rows.filter((r) => Boolean(r.skipped)).length;
+          const scannedPopulated = result.rows.filter((r) => !r.empty && !r.skipped);
+          const validCount = scannedPopulated.filter((r) => r.valid).length;
+          const tabLabel = result.tab === 'status' ? 'Status' : 'Basic Stats';
+
+          const mergedCount = validCount > 0 ? commitBatchRows(result, true) : 0;
+          totalRowsMerged += mergedCount;
+
+          const extras: string[] = [];
+          if (portraitHits > 0) extras.push(`${portraitHits} 0-OCR`);
+          if (skippedCount > 0) extras.push(`${skippedCount} skipped`);
+          const suffix = extras.length > 0 ? ` (${extras.join(', ')})` : '';
+
+          if (scannedPopulated.length === 0) {
+            setBatchQueue((prev) =>
+              prev.map((it, idx) =>
+                idx === i
+                  ? { ...it, status: 'skipped', summary: 'No new rows', reviewData: result }
+                  : it,
+              ),
+            );
+          } else if (validCount === scannedPopulated.length) {
+            totalImagesDone++;
+            setBatchQueue((prev) =>
+              prev.map((it, idx) =>
+                idx === i
+                  ? {
+                      ...it,
+                      status: 'done',
+                      summary: `${mergedCount} ${tabLabel} ✓${suffix}`,
+                      reviewData: result,
+                    }
+                  : it,
+              ),
+            );
+          } else {
+            reviewImages++;
+            if (firstReviewIdx === -1) firstReviewIdx = i;
+            setBatchQueue((prev) =>
+              prev.map((it, idx) =>
+                idx === i
+                  ? {
+                      ...it,
+                      status: 'needs-review',
+                      summary: `${mergedCount}/${scannedPopulated.length} merged • ${scannedPopulated.length - validCount} flagged`,
+                      reviewData: result,
+                    }
+                  : it,
+              ),
+            );
+          }
+        } catch (err) {
+          console.error(err);
+          reviewImages++;
+          if (firstReviewIdx === -1) firstReviewIdx = i;
+          setBatchQueue((prev) =>
+            prev.map((it, idx) =>
+              idx === i ? { ...it, status: 'error', summary: 'Extraction failed' } : it,
+            ),
+          );
+        }
+      }
+    } finally {
+      isScanningRef.current = false;
+      setIsScanning(false);
+      setIsBatchRunning(false);
+    }
+
+    if (cancelBatchRef.current) {
+      rebuildDebugCrops();
+      setScanStatusText('Batch cancelled');
+      showToast(
+        `Batch cancelled (${totalRowsMerged} rows merged, ${reviewImages} image(s) need review).`,
+        'info',
+      );
+      return;
+    }
+
+    if (firstReviewIdx >= 0) {
+      const target = batchQueueRef.current[firstReviewIdx];
+      if (target) {
+        activeBatchIdxRef.current = firstReviewIdx;
+        setActiveBatchIdx(firstReviewIdx);
+        await loadSingleFileToWorkspace(target.file, false);
+        if (target.reviewData) {
+          activeTabRef.current = target.reviewData.tab;
+          setActiveTab(target.reviewData.tab);
+          setExtraction(target.reviewData);
+        }
+      }
+      setScanStatusText(`Batch done • ${reviewImages} image(s) need review`);
+      showToast(
+        `Batch complete: ${totalRowsMerged} rows merged; ${reviewImages} image(s) have flagged rows to review.`,
+        'warn',
+      );
+    } else {
+      rebuildDebugCrops();
+      setScanStatusText(`Batch done • ${totalRowsMerged} rows merged`);
+      showToast(
+        `Batch complete: ${totalRowsMerged} rows merged cleanly across ${totalImagesDone} image(s)!`,
+        'success',
+      );
+    }
+  }, [
+    commitBatchRows,
+    getSourceCanvas,
+    getVisionClient,
+    isBatchRunning,
+    loadSingleFileToWorkspace,
+    rebuildDebugCrops,
+    redrawOverlay,
+    showToast,
+  ]);
 
   const handleTabModeChange = (mode: TabSelectionMode) => {
     setTabMode(mode);
@@ -812,6 +1118,22 @@ export function UnitListWorkspace({
       showToast('Select at least one row with a Character Name to merge.', 'warn');
       return;
     }
+    if (batchQueueRef.current.length > 1) {
+      const qIdx = activeBatchIdxRef.current;
+      const tabLabel = extraction.tab === 'status' ? 'Status' : 'Basic Stats';
+      setBatchQueue((prev) =>
+        prev.map((it, idx) =>
+          idx === qIdx
+            ? {
+                ...it,
+                status: 'done',
+                summary: `${mergedCount} ${tabLabel} merged ✓`,
+                reviewData: extraction,
+              }
+            : it,
+        ),
+      );
+    }
     showToast(
       `Merged ${mergedCount} ${extraction.tab === 'status' ? 'Status' : 'Basic Stats'} row(s) into roster cache!`,
       'success',
@@ -913,7 +1235,27 @@ export function UnitListWorkspace({
         </div>
 
         {/* Screenshot Dropzone (Paste / Drag / Browse) */}
-        <Dropzone onImageFile={handleImageFile} />
+        <Dropzone
+          onImageFile={handleImageFile}
+          onImageFiles={handleImageFiles}
+          disabled={isBatchRunning}
+        />
+
+        {/* Multi-Screenshot Batch Queue (appears when 2+ files are uploaded) */}
+        <BatchQueuePanel
+          items={batchQueue}
+          activeIndex={activeBatchIdx}
+          isRunning={isBatchRunning}
+          onRunBatch={() => void handleRunBatch()}
+          onCancelBatch={() => {
+            cancelBatchRef.current = true;
+          }}
+          onClearQueue={() => {
+            setBatchQueue([]);
+            setActiveBatchIdx(0);
+          }}
+          onSelectItem={(idx) => void handleSelectBatchItem(idx)}
+        />
 
         {/* Live Scroll Capture (Web Worker + Zero-Copy Frame Transfer) */}
         <UnitListLiveCapturePanel

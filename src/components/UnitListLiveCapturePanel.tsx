@@ -143,7 +143,7 @@ export function UnitListLiveCapturePanel({
           </label>
           <label
             className="flex items-center gap-2 cursor-pointer select-none"
-            title="Rejects garbled OCR names (like 'EE' or 'mn niom') from auto-merging unless they match a known Fortune's Weave character or your Protagonist Name"
+            title="Rejects garbled OCR names and classes from auto-merging unless they match KNOWN_CHARACTERS (or your Protagonist Name) and KNOWN_CLASSES"
           >
             <input
               type="checkbox"
@@ -151,7 +151,7 @@ export function UnitListLiveCapturePanel({
               onChange={(e) => onToggleStrictRosterGuard(e.target.checked)}
               className="accent-sky-400 rounded"
             />
-            <span className="text-sky-300/90">Strict known-roster names</span>
+            <span className="text-sky-300/90">Strict known names &amp; classes</span>
           </label>
         </div>
 

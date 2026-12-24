@@ -35,6 +35,45 @@ export function drawNormalizedSource(
   ctx.drawImage(imageSource, 0, 0, SOURCE_WIDTH, SOURCE_HEIGHT);
 }
 
+/**
+ * Decodes an image File and draws it normalized to 1920x1080 on targetCanvas.
+ * Uses createImageBitmap when available (fast, no base64 memory bloat) and closes it immediately.
+ */
+export async function loadFileToNormalizedCanvas(
+  file: File,
+  targetCanvas: HTMLCanvasElement,
+): Promise<{ width: number; height: number }> {
+  if (typeof createImageBitmap === 'function') {
+    const bmp = await createImageBitmap(file);
+    try {
+      drawNormalizedSource(targetCanvas, bmp);
+      return { width: bmp.width, height: bmp.height };
+    } finally {
+      bmp.close();
+    }
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+    reader.onload = (ev) => {
+      const result = ev.target?.result;
+      if (typeof result !== 'string') {
+        reject(new Error(`Invalid image data for ${file.name}`));
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => reject(new Error(`Failed to decode ${file.name}`));
+      img.onload = () => {
+        drawNormalizedSource(targetCanvas, img);
+        resolve({ width: img.width, height: img.height });
+      };
+      img.src = result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export function renderOverlayToCanvas(
   previewCanvas: HTMLCanvasElement,
   sourceCanvas: HTMLCanvasElement,

@@ -7,7 +7,7 @@ export const KNOWN_CHARACTERS: readonly string[] = [
   'Ursula', 'Simon', 'Ludia', 'Fianna', 'Diego', 'Loretta', 'Seteth', 'Ninae', 'Sha Lan', 'Nezha',
   'Dadao', 'Halvin', 'Guzran', 'Yang Jie', 'Sofia', 'Catania', 'Peppe', 'Io', 'Noctula', 'Nydine',
   'Majide', 'Zarcone', 'Benditz', 'Jasmine', 'Alexandra', 'Inyoni', 'Nuzzuo', 'Kiroc', 'Aswan',
-  'Centurio', 'Aurora', 'Anna', 'Creek', 'Nathan', 'Tahonia', 'Klapka', 'Smyrnos', 'Jurah',
+  'Centurio', 'Aurora', 'Anna', 'Creek', 'Nathan', 'Tahonia', 'Klapka', 'Smyrnos', 'Jurah', 'Maxim',
 ];
 
 export const KNOWN_CLASSES: readonly string[] = [

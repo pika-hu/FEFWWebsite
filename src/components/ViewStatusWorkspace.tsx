@@ -12,6 +12,7 @@ import {
   buildDebugCropItems,
   computeFrameSignature,
   drawNormalizedSource,
+  loadFileToNormalizedCanvas,
   renderOverlayToCanvas,
   signatureDiff,
   type DebugCropItem,
@@ -25,6 +26,7 @@ import {
   unitToFormState,
 } from '../services/rosterStore';
 import { detectActiveViewport, loadSavedViewport, persistViewport } from '../services/viewport';
+import { createBatchQueue, type BatchQueueItem } from '../types/batch';
 import type {
   BoostedStatMap,
   CalibrationSettings,
@@ -37,6 +39,7 @@ import type {
   UnitFormState,
   ViewportRect,
 } from '../types/unit';
+import { BatchQueuePanel } from './BatchQueuePanel';
 import { DebugCropStrip } from './DebugCropStrip';
 import { DigitTemplateBankCard } from './DigitTemplateBankCard';
 import { Dropzone } from './Dropzone';
@@ -98,6 +101,16 @@ export function ViewStatusWorkspace({
   const [boostedStats, setBoostedStats] = useState<BoostedStatMap>({});
   const [hasEditedOrScanned, setHasEditedOrScanned] = useState(false);
   const [ocrBadge, setOcrBadge] = useState<OcrBadgeState>({ label: 'Ready', tone: 'idle' });
+
+  // Multi-image batch queue state
+  const [batchQueue, setBatchQueue] = useState<BatchQueueItem<UnitFormState>[]>([]);
+  const [activeBatchIdx, setActiveBatchIdx] = useState(0);
+  const [isBatchRunning, setIsBatchRunning] = useState(false);
+  const batchQueueRef = useRef(batchQueue);
+  const activeBatchIdxRef = useRef(activeBatchIdx);
+  const cancelBatchRef = useRef(false);
+  batchQueueRef.current = batchQueue;
+  activeBatchIdxRef.current = activeBatchIdx;
 
   // DOM & offscreen canvas refs
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -246,23 +259,67 @@ export function ViewStatusWorkspace({
       );
 
       setUnitForm(extracted);
-      const { isValid } = computeChecksum(extracted);
+      const { isValid, sum, rating } = computeChecksum(extracted);
+      const trimmedName = extracted.name.trim();
+      const inQueue = batchQueueRef.current.length > 1;
+      const qIdx = activeBatchIdxRef.current;
 
-      if (isValid) {
+      if (isValid && trimmedName) {
         setOcrBadge({ label: 'Verified ✓', tone: 'verified' });
         if (autoSaveRef.current) {
           const result = autoSaveExtractedUnit(extracted);
-          const trimmedName = extracted.name.trim();
+          if (inQueue) {
+            setBatchQueue((prev) =>
+              prev.map((it, idx) =>
+                idx === qIdx
+                  ? {
+                      ...it,
+                      status: 'done',
+                      summary: `${trimmedName} (Lv.${extracted.lv || '1'}) ✓`,
+                      reviewData: extracted,
+                    }
+                  : it,
+              ),
+            );
+          }
           if (result === 'saved') {
             showToast(`Auto-saved ${trimmedName} to cache!`, 'success');
           } else if (result === 'updated') {
             showToast(`Updated ${trimmedName} in cache!`, 'success');
           }
         } else {
+          if (inQueue) {
+            setBatchQueue((prev) =>
+              prev.map((it, idx) =>
+                idx === qIdx
+                  ? {
+                      ...it,
+                      status: 'calibrating',
+                      summary: `${trimmedName} verified (not saved yet)`,
+                      reviewData: extracted,
+                    }
+                  : it,
+              ),
+            );
+          }
           showToast('Stats extracted and verified against Rating!', 'success');
         }
       } else {
         setOcrBadge({ label: 'Check Stats ⚠', tone: 'warn' });
+        if (inQueue) {
+          setBatchQueue((prev) =>
+            prev.map((it, idx) =>
+              idx === qIdx
+                ? {
+                    ...it,
+                    status: 'needs-review',
+                    summary: !trimmedName ? 'Missing name' : `Mismatch ${sum}/${rating}`,
+                    reviewData: extracted,
+                  }
+                : it,
+            ),
+          );
+        }
         showToast('Scan complete — Rating checksum mismatch; verify highlighted numbers.', 'warn');
       }
     } catch (err) {
@@ -275,31 +332,34 @@ export function ViewStatusWorkspace({
     }
   }, [autoSaveExtractedUnit, getSourceCanvas, showToast]);
 
-  // Image intake (paste, drop, file picker)
+  // Single-image intake (paste, drop, file picker)
+  const loadSingleFileToWorkspace = useCallback(
+    async (file: File, triggerAutoScan: boolean) => {
+      try {
+        const dims = await loadFileToNormalizedCanvas(file, getSourceCanvas());
+        hasImageRef.current = true;
+        setHasImage(true);
+        setResolutionText(`${dims.width}×${dims.height} → 1080p`);
+        redrawOverlay();
+        rebuildDebugCrops();
+        if (triggerAutoScan && autoScanRef.current) {
+          void runExtractionPipeline();
+        }
+      } catch (err) {
+        console.error(err);
+        showToast(`Could not load ${file.name}.`, 'error');
+      }
+    },
+    [getSourceCanvas, rebuildDebugCrops, redrawOverlay, runExtractionPipeline, showToast],
+  );
+
   const handleImageFile = useCallback(
     (file: File) => {
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        const result = ev.target?.result;
-        if (typeof result !== 'string') return;
-        const img = new Image();
-        img.onload = () => {
-          drawNormalizedSource(getSourceCanvas(), img);
-          hasImageRef.current = true;
-          setHasImage(true);
-          setResolutionText(`${img.width}×${img.height} → 1080p`);
-          redrawOverlay();
-          rebuildDebugCrops();
-
-          if (autoScanRef.current) {
-            void runExtractionPipeline();
-          }
-        };
-        img.src = result;
-      };
-      reader.readAsDataURL(file);
+      setBatchQueue([]);
+      setActiveBatchIdx(0);
+      void loadSingleFileToWorkspace(file, true);
     },
-    [getSourceCanvas, rebuildDebugCrops, redrawOverlay, runExtractionPipeline],
+    [loadSingleFileToWorkspace],
   );
 
   // Live screen capture (OBS / Capture Card)
@@ -324,8 +384,202 @@ export function ViewStatusWorkspace({
   }, []);
 
   useEffect(() => {
-    return () => stopScreenCapture();
+    return () => {
+      cancelBatchRef.current = true;
+      stopScreenCapture();
+    };
   }, [stopScreenCapture]);
+
+  // Multi-image batch intake: loads Image 1 for calibration and queues the rest
+  const handleImageFiles = useCallback(
+    (files: File[]) => {
+      stopScreenCapture();
+      const queue = createBatchQueue<UnitFormState>(files);
+      batchQueueRef.current = queue;
+      activeBatchIdxRef.current = 0;
+      setBatchQueue(queue);
+      setActiveBatchIdx(0);
+      showToast(
+        `Queued ${queue.length} screenshots — verify Image 1 calibration, then click Run Batch.`,
+        'info',
+      );
+      void loadSingleFileToWorkspace(queue[0].file, true);
+    },
+    [loadSingleFileToWorkspace, showToast, stopScreenCapture],
+  );
+
+  const handleSelectBatchItem = useCallback(
+    async (index: number) => {
+      if (isBatchRunning) return;
+      const item = batchQueueRef.current[index];
+      if (!item) return;
+      activeBatchIdxRef.current = index;
+      setActiveBatchIdx(index);
+      await loadSingleFileToWorkspace(item.file, false);
+      if (item.reviewData) {
+        setHasEditedOrScanned(true);
+        setBoostedStats({});
+        setUnitForm(item.reviewData);
+        const { isValid } = computeChecksum(item.reviewData);
+        setOcrBadge(
+          isValid && item.reviewData.name.trim()
+            ? { label: 'Verified ✓', tone: 'verified' }
+            : { label: 'Check Stats ⚠', tone: 'warn' },
+        );
+      }
+    },
+    [isBatchRunning, loadSingleFileToWorkspace],
+  );
+
+  const handleRunBatch = useCallback(async () => {
+    if (isBatchRunning || isScanningRef.current) return;
+    const queue = batchQueueRef.current;
+    if (queue.length <= 1) return;
+
+    cancelBatchRef.current = false;
+    setIsBatchRunning(true);
+    isScanningRef.current = true;
+    setIsScanning(true);
+
+    let savedCount = 0;
+    let reviewCount = 0;
+    let firstReviewIdx = -1;
+
+    try {
+      for (let i = 0; i < queue.length; i++) {
+        if (cancelBatchRef.current) break;
+        const item = batchQueueRef.current[i];
+        if (!item || item.status === 'done' || item.status === 'skipped') continue;
+
+        activeBatchIdxRef.current = i;
+        setActiveBatchIdx(i);
+        setBatchQueue((prev) =>
+          prev.map((it, idx) =>
+            idx === i ? { ...it, status: 'processing', summary: 'Scanning...' } : it,
+          ),
+        );
+
+        try {
+          const dims = await loadFileToNormalizedCanvas(item.file, getSourceCanvas());
+          hasImageRef.current = true;
+          setHasImage(true);
+          setResolutionText(`${dims.width}×${dims.height} → 1080p`);
+          redrawOverlay();
+
+          setBoostedStats({});
+          setHasEditedOrScanned(true);
+          const extracted = await extractUnitStats(
+            getSourceCanvas(),
+            viewportRef.current,
+            calibrationRef.current,
+            {
+              onStatus: (label, tone = 'working') =>
+                setOcrBadge({ label: `[${i + 1}/${queue.length}] ${label}`, tone }),
+              onField: (key, value) => {
+                setUnitForm((prev) => ({ ...prev, [key]: value }));
+              },
+            },
+            {
+              enabled: useTemplateMatchRef.current,
+              templates: digitTemplatesRef.current,
+            },
+            {
+              cachedNames: Object.keys(rosterRef.current),
+              protagonistName: protagonistNameRef.current,
+            },
+          );
+
+          setUnitForm(extracted);
+          const { isValid, sum, rating } = computeChecksum(extracted);
+          const trimmedName = extracted.name.trim();
+
+          if (isValid && trimmedName) {
+            const incoming = formStateToSavedUnit(extracted, 'view-status');
+            const merged = mergeUnitFull(rosterRef.current, incoming);
+            rosterRef.current = merged.roster;
+            onUpdateRoster(merged.roster);
+            savedCount++;
+            setOcrBadge({ label: 'Verified ✓', tone: 'verified' });
+            setBatchQueue((prev) =>
+              prev.map((it, idx) =>
+                idx === i
+                  ? {
+                      ...it,
+                      status: 'done',
+                      summary: `${merged.unit.name} (Lv.${merged.unit.lv}) ✓`,
+                      reviewData: extracted,
+                    }
+                  : it,
+              ),
+            );
+          } else {
+            reviewCount++;
+            if (firstReviewIdx === -1) firstReviewIdx = i;
+            setOcrBadge({ label: 'Check Stats ⚠', tone: 'warn' });
+            setBatchQueue((prev) =>
+              prev.map((it, idx) =>
+                idx === i
+                  ? {
+                      ...it,
+                      status: 'needs-review',
+                      summary: !trimmedName ? 'Missing name' : `Mismatch ${sum}/${rating}`,
+                      reviewData: extracted,
+                    }
+                  : it,
+              ),
+            );
+          }
+        } catch (err) {
+          console.error(err);
+          reviewCount++;
+          if (firstReviewIdx === -1) firstReviewIdx = i;
+          setBatchQueue((prev) =>
+            prev.map((it, idx) =>
+              idx === i ? { ...it, status: 'error', summary: 'OCR failed' } : it,
+            ),
+          );
+        }
+      }
+    } finally {
+      isScanningRef.current = false;
+      setIsScanning(false);
+      setIsBatchRunning(false);
+    }
+
+    if (cancelBatchRef.current) {
+      rebuildDebugCrops();
+      showToast(`Batch cancelled (${savedCount} saved, ${reviewCount} need review).`, 'info');
+      return;
+    }
+
+    if (firstReviewIdx >= 0) {
+      const target = batchQueueRef.current[firstReviewIdx];
+      if (target) {
+        activeBatchIdxRef.current = firstReviewIdx;
+        setActiveBatchIdx(firstReviewIdx);
+        await loadSingleFileToWorkspace(target.file, false);
+        if (target.reviewData) {
+          setUnitForm(target.reviewData);
+          setOcrBadge({ label: 'Check Stats ⚠', tone: 'warn' });
+        }
+      }
+      showToast(
+        `Batch complete: ${savedCount} saved, ${reviewCount} need review (loaded first flagged image).`,
+        'warn',
+      );
+    } else {
+      rebuildDebugCrops();
+      showToast(`Batch complete: ${savedCount} unit(s) verified and saved!`, 'success');
+    }
+  }, [
+    getSourceCanvas,
+    isBatchRunning,
+    loadSingleFileToWorkspace,
+    onUpdateRoster,
+    rebuildDebugCrops,
+    redrawOverlay,
+    showToast,
+  ]);
 
   const startScreenCapture = useCallback(async () => {
     if (!navigator.mediaDevices?.getDisplayMedia) {
@@ -515,6 +769,21 @@ export function ViewStatusWorkspace({
     const result = mergeUnitFull(rosterRef.current, incoming);
     rosterRef.current = result.roster;
     onUpdateRoster(result.roster);
+    if (batchQueueRef.current.length > 1) {
+      const qIdx = activeBatchIdxRef.current;
+      setBatchQueue((prev) =>
+        prev.map((it, idx) =>
+          idx === qIdx
+            ? {
+                ...it,
+                status: 'done',
+                summary: `${result.unit.name} (Lv.${result.unit.lv}) ✓`,
+                reviewData: unitForm,
+              }
+            : it,
+        ),
+      );
+    }
     showToast(
       `Saved ${result.unit.name} (${result.unit.class}, Lv.${result.unit.lv}) to localStorage.`,
       'success',
@@ -594,7 +863,26 @@ export function ViewStatusWorkspace({
     <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
       {/* Left 7 Columns: Screenshot Intake, Visual ROI Overlay & Preprocessed Patches */}
       <section className="lg:col-span-7 flex flex-col gap-4">
-        <Dropzone onImageFile={handleImageFile} />
+        <Dropzone
+          onImageFile={handleImageFile}
+          onImageFiles={handleImageFiles}
+          disabled={isBatchRunning}
+        />
+
+        <BatchQueuePanel
+          items={batchQueue}
+          activeIndex={activeBatchIdx}
+          isRunning={isBatchRunning}
+          onRunBatch={() => void handleRunBatch()}
+          onCancelBatch={() => {
+            cancelBatchRef.current = true;
+          }}
+          onClearQueue={() => {
+            setBatchQueue([]);
+            setActiveBatchIdx(0);
+          }}
+          onSelectItem={(idx) => void handleSelectBatchItem(idx)}
+        />
 
         <LiveCapturePanel
           isLive={isLive}

@@ -243,9 +243,23 @@ export function isKnownOrProtagonistName(
   return KNOWN_CHARACTERS.some((c) => c.toLowerCase() === target);
 }
 
-export function resolveClassName(rawText: string): string {
+export interface ResolvedClassResult {
+  name: string;
+  matchedKnown: boolean;
+  distance: number;
+}
+
+export function isKnownClassName(className: string): boolean {
+  const target = className.trim().toLowerCase();
+  if (!target) return false;
+  return KNOWN_CLASSES.some((c) => c.toLowerCase() === target);
+}
+
+export function resolveClassNameDetailed(rawText: string): ResolvedClassResult {
   const cleaned = cleanAlphaText(rawText).replace(/^[A-Za-z]\s+/, '');
-  if (!cleaned) return '';
+  if (!cleaned) {
+    return { name: '', matchedKnown: false, distance: Infinity };
+  }
 
   // Unit List classes can have 1-2 trailing movement/armor icons right after the text
   // (e.g. "Castle Knight [boot][shield]"), which Tesseract may read as 1-3 char trailing tokens.
@@ -259,6 +273,7 @@ export function resolveClassName(rawText: string): string {
   }
 
   let bestMatch = cleaned;
+  let bestCand = cleaned;
   let bestDist = Infinity;
 
   for (const cand of candidates) {
@@ -267,9 +282,23 @@ export function resolveClassName(rawText: string): string {
       if (dist < bestDist) {
         bestDist = dist;
         bestMatch = known;
+        bestCand = cand;
       }
     }
   }
 
-  return bestDist <= 3.5 ? bestMatch : cleaned;
+  const minLen = Math.min(bestCand.length, bestMatch.length);
+  const maxLen = Math.max(bestCand.length, bestMatch.length);
+  const lenRatio = maxLen / Math.max(1, minLen);
+  const limit = Math.min(3.5, Math.max(1.2, minLen * 0.45));
+
+  if (bestDist <= limit && lenRatio <= 1.75) {
+    return { name: bestMatch, matchedKnown: true, distance: bestDist };
+  }
+
+  return { name: cleaned, matchedKnown: false, distance: bestDist };
+}
+
+export function resolveClassName(rawText: string): string {
+  return resolveClassNameDetailed(rawText).name;
 }

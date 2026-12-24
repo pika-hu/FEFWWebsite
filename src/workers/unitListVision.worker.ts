@@ -71,6 +71,7 @@ export type WorkerInboundMessage =
       offsetY: number;
       contrastDelta: number;
       forceCapture: boolean;
+      skipSettleCheck?: boolean;
       useTemplates: boolean;
     };
 
@@ -628,43 +629,45 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
       const skipSet = new Set<number>();
 
       if (!msg.forceCapture) {
-        const prev = prevSampleSigs;
-        prevSampleSigs = currentSigs;
+        if (!msg.skipSettleCheck) {
+          const prev = prevSampleSigs;
+          prevSampleSigs = currentSigs;
 
-        if (!prev) {
-          const reply: WorkerOutboundMessage = {
-            type: 'frame-status',
-            requestId: msg.requestId,
-            detectedTab,
-            status: 'waiting-settle',
-          };
-          self.postMessage(reply);
-          return;
-        }
+          if (!prev) {
+            const reply: WorkerOutboundMessage = {
+              type: 'frame-status',
+              requestId: msg.requestId,
+              detectedTab,
+              status: 'waiting-settle',
+            };
+            self.postMessage(reply);
+            return;
+          }
 
-        if (tableDiff(currentSigs, prev) > 3.5) {
-          const reply: WorkerOutboundMessage = {
-            type: 'frame-status',
-            requestId: msg.requestId,
-            detectedTab,
-            status: 'scrolling',
-          };
-          self.postMessage(reply);
-          return;
-        }
+          if (tableDiff(currentSigs, prev) > 3.5) {
+            const reply: WorkerOutboundMessage = {
+              type: 'frame-status',
+              requestId: msg.requestId,
+              detectedTab,
+              status: 'scrolling',
+            };
+            self.postMessage(reply);
+            return;
+          }
 
-        const tabChanged = lastScannedTab !== resolvedTab;
-        const tableChanged = !lastScannedSigs || tableDiff(currentSigs, lastScannedSigs) > 6.0;
+          const tabChanged = lastScannedTab !== resolvedTab;
+          const tableChanged = !lastScannedSigs || tableDiff(currentSigs, lastScannedSigs) > 6.0;
 
-        if (!tabChanged && !tableChanged) {
-          const reply: WorkerOutboundMessage = {
-            type: 'frame-status',
-            requestId: msg.requestId,
-            detectedTab,
-            status: 'settled',
-          };
-          self.postMessage(reply);
-          return;
+          if (!tabChanged && !tableChanged) {
+            const reply: WorkerOutboundMessage = {
+              type: 'frame-status',
+              requestId: msg.requestId,
+              detectedTab,
+              status: 'settled',
+            };
+            self.postMessage(reply);
+            return;
+          }
         }
 
         const seenList = seenByTab[resolvedTab];

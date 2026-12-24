@@ -10,7 +10,7 @@ import type {
 } from '../workers/unitListVision.worker';
 import {
   resolveCharacterNameDetailed,
-  resolveClassName,
+  resolveClassNameDetailed,
   type NameResolutionOptions,
 } from './nameMatcher';
 import { recognizeAlphaBatch, recognizeNumericFallback } from './ocr';
@@ -128,6 +128,7 @@ export interface ProcessFrameParams {
   offsetY: number;
   contrastDelta: number;
   forceCapture: boolean;
+  skipSettleCheck?: boolean;
   useTemplates: boolean;
   strictRosterGuard: boolean;
   nameOptions: NameResolutionOptions;
@@ -241,6 +242,7 @@ export class UnitListVisionClient {
         offsetY: params.offsetY,
         contrastDelta: params.contrastDelta,
         forceCapture: params.forceCapture,
+        skipSettleCheck: params.skipSettleCheck,
         useTemplates: params.useTemplates,
       };
 
@@ -353,8 +355,11 @@ export class UnitListVisionClient {
       }
 
       const classIdx = classJobIndex.get(wr.rowIndex);
-      const unitClass =
-        classIdx !== undefined ? resolveClassName(alphaResults[classIdx]?.text || '') : '';
+      const classResolved =
+        classIdx !== undefined
+          ? resolveClassNameDetailed(alphaResults[classIdx]?.text || '')
+          : { name: '', matchedKnown: false, distance: Infinity };
+      const unitClass = classResolved.name;
 
       const hp =
         wr.hp.value !== null
@@ -373,6 +378,9 @@ export class UnitListVisionClient {
       if (!name) warnings.push('Missing name');
       else if (params.strictRosterGuard && !matchedKnown) warnings.push('Unknown name');
       if (!unitClass) warnings.push('Missing class');
+      else if (params.strictRosterGuard && !classResolved.matchedKnown) {
+        warnings.push('Unknown class');
+      }
       if (lv === null || lv < 1 || lv > 99) warnings.push('Check Lv');
       if (hp === null || hp < 1 || hp > 150) warnings.push('Check HP');
 
