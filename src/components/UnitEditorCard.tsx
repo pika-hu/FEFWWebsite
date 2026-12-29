@@ -1,5 +1,6 @@
 import { useRef, type FormEvent } from 'react';
 import { LEFT_STAT_KEYS, RIGHT_STAT_KEYS, STAT_KEYS, STAT_LABELS } from '../data/rois';
+import type { ChecksumFixSuggestion } from '../services/digitTemplates';
 import { computeChecksum } from '../services/rosterStore';
 import type { BoostedStatMap, OcrBadgeState, StatKey, UnitFormState } from '../types/unit';
 
@@ -17,8 +18,11 @@ interface UnitEditorCardProps {
   boostedStats: BoostedStatMap;
   ocrBadge: OcrBadgeState;
   hasEditedOrScanned: boolean;
+  suspectFields?: Partial<Record<StatKey | 'rating', string>>;
+  checksumSuggestion?: ChecksumFixSuggestion | null;
   onFieldChange: (key: keyof UnitFormState, value: string) => void;
   onToggleBoostedStat: (key: StatKey) => void;
+  onApplyChecksumSuggestion?: (suggestion: ChecksumFixSuggestion, saveImmediately: boolean) => void;
   onSubmit: () => void;
 }
 
@@ -27,8 +31,11 @@ export function UnitEditorCard({
   boostedStats,
   ocrBadge,
   hasEditedOrScanned,
+  suspectFields,
+  checksumSuggestion,
   onFieldChange,
   onToggleBoostedStat,
+  onApplyChecksumSuggestion,
   onSubmit,
 }: UnitEditorCardProps) {
   const nameInputRef = useRef<HTMLInputElement | null>(null);
@@ -76,18 +83,48 @@ export function UnitEditorCard({
     const diffLabel = diff > 0 ? `+${diff}` : `${diff}`;
 
     return (
-      <div className="mb-3 px-3 py-2 rounded-lg border border-amber-500/50 bg-amber-950/40 flex items-center justify-between text-xs">
-        <div className="flex items-center gap-2">
-          <span className="text-amber-400 font-bold">⚠</span>
-          <span className="text-amber-200 font-medium">
-            {rating === 0
-              ? 'Enter or scan Rating to verify stats'
-              : `Mismatch (${diffLabel} vs Rating) — check digits`}
+      <div className="mb-3 px-3 py-2 rounded-lg border border-amber-500/50 bg-amber-950/40 flex flex-col gap-2 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-amber-400 font-bold">⚠</span>
+            <span className="text-amber-200 font-medium">
+              {rating === 0
+                ? 'Enter or scan Rating to verify stats'
+                : `Mismatch (${diffLabel} vs Rating) — check highlighted digits`}
+            </span>
+          </div>
+          <span className="font-mono text-[11px] text-slate-300 shrink-0">
+            Sum: {sum} / Rating: {rating}
           </span>
         </div>
-        <span className="font-mono text-[11px] text-slate-300">
-          Sum: {sum} / Rating: {rating}
-        </span>
+
+        {checksumSuggestion && onApplyChecksumSuggestion && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-500/30">
+            <span className="text-[11px] text-amber-100" title={checksumSuggestion.reason}>
+              Suggested fix:{' '}
+              <strong className="text-amber-300">
+                {checksumSuggestion.label} {checksumSuggestion.fromValue} →{' '}
+                {checksumSuggestion.toValue}
+              </strong>
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onApplyChecksumSuggestion(checksumSuggestion, false)}
+                className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 text-amber-200 rounded text-[11px] font-medium transition cursor-pointer"
+              >
+                Apply Fix
+              </button>
+              <button
+                type="button"
+                onClick={() => onApplyChecksumSuggestion(checksumSuggestion, true)}
+                className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-[11px] font-semibold transition cursor-pointer"
+              >
+                Apply &amp; Save
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   };
@@ -96,10 +133,22 @@ export function UnitEditorCard({
     <div className="space-y-2">
       {keys.map((key) => {
         const isBoosted = Boolean(boostedStats[key]);
+        const suspectReason = !isValid ? suspectFields?.[key] : undefined;
         return (
           <div key={key} className="flex items-center justify-between gap-2">
-            <label htmlFor={`in_${key}`} className="text-xs font-medium text-slate-300 w-9">
-              {STAT_LABELS[key]}
+            <label
+              htmlFor={`in_${key}`}
+              title={suspectReason}
+              className={`text-xs font-medium w-11 flex items-center gap-1 ${
+                suspectReason ? 'text-amber-300' : 'text-slate-300'
+              }`}
+            >
+              <span>{STAT_LABELS[key]}</span>
+              {suspectReason && (
+                <span className="text-[10px] text-amber-400" aria-label="Suspect digit">
+                  ⚠
+                </span>
+              )}
             </label>
             <div className="flex items-center gap-1.5">
               <input
@@ -107,12 +156,15 @@ export function UnitEditorCard({
                 type="number"
                 min={0}
                 max={99}
+                title={suspectReason}
                 value={form[key]}
                 onChange={(e) => onFieldChange(key, e.target.value)}
-                className={`w-16 bg-[#081014] border focus:border-amber-400 focus:outline-none rounded px-2 py-1 text-right font-semibold ${
-                  isBoosted
-                    ? 'border-amber-500/60 text-amber-300'
-                    : 'border-[#274550] text-white'
+                className={`w-16 border focus:border-amber-400 focus:outline-none rounded px-2 py-1 text-right font-semibold ${
+                  suspectReason
+                    ? 'bg-amber-950/40 border-amber-400 ring-1 ring-amber-400/50 text-amber-200'
+                    : isBoosted
+                      ? 'bg-[#081014] border-amber-500/60 text-amber-300'
+                      : 'bg-[#081014] border-[#274550] text-white'
                 }`}
               />
               <button
@@ -224,9 +276,12 @@ export function UnitEditorCard({
           <div>
             <label
               htmlFor="in_rating"
+              title={!isValid ? suspectFields?.rating : undefined}
               className="flex items-center justify-between text-[11px] text-amber-400 font-semibold mb-1"
             >
-              <span>Rating</span>
+              <span>
+                Rating{!isValid && suspectFields?.rating ? ' ⚠' : ''}
+              </span>
               {isRatingBoosted && (
                 <span
                   className="text-[10px] text-amber-300"
@@ -241,10 +296,15 @@ export function UnitEditorCard({
               type="number"
               min={0}
               max={999}
+              title={!isValid ? suspectFields?.rating : undefined}
               value={form.rating}
               onChange={(e) => onFieldChange('rating', e.target.value)}
-              className={`w-full bg-[#132329] border focus:border-amber-400 focus:outline-none rounded-lg px-2 py-1.5 text-center font-bold text-amber-300 ${
-                isRatingBoosted ? 'border-amber-400' : 'border-amber-500/40'
+              className={`w-full border focus:border-amber-400 focus:outline-none rounded-lg px-2 py-1.5 text-center font-bold text-amber-300 ${
+                !isValid && suspectFields?.rating
+                  ? 'bg-amber-950/40 border-amber-400 ring-1 ring-amber-400/50'
+                  : isRatingBoosted
+                    ? 'bg-[#132329] border-amber-400'
+                    : 'bg-[#132329] border-amber-500/40'
               }`}
             />
           </div>

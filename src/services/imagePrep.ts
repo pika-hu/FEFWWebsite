@@ -296,6 +296,7 @@ function buildAdaptiveStatsPatch(
     useChannelBoost: boolean;
     stripSuperscripts: boolean;
     detectYellowBoost: boolean;
+    filterDimGlyphs?: boolean;
   },
 ): { canvas: HTMLCanvasElement; inkPixels: number; isBoosted: boolean; strippedIndicatorCount: number } {
   const scale = 3.0;
@@ -349,31 +350,100 @@ function buildAdaptiveStatsPatch(
   const bgMax = Math.max(bgR, bgG, bgB);
   const channelDelta = options.contrastDelta * 1.45;
 
+  const colInk = options.filterDimGlyphs ? new Int32Array(scaledW) : null;
+  const colPeakContrast = options.filterDimGlyphs ? new Float32Array(scaledW) : null;
+
   let inkPixels = 0;
   let yellowScoreSum = 0;
 
-  for (let i = 0; i < d.length; i += 4) {
-    const r = d[i];
-    const g = d[i + 1];
-    const b = d[i + 2];
-    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    const maxCh = Math.max(r, g, b);
+  for (let y = 0; y < scaledH; y++) {
+    for (let x = 0; x < scaledW; x++) {
+      const i = (y * scaledW + x) * 4;
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const maxCh = Math.max(r, g, b);
+      const lumContrast = lum - bgLum;
 
-    const isInk =
-      lum - bgLum >= options.contrastDelta ||
-      (options.useChannelBoost && maxCh - bgMax >= channelDelta);
+      const isInk =
+        lumContrast >= options.contrastDelta ||
+        (options.useChannelBoost && maxCh - bgMax >= channelDelta);
 
-    if (isInk) {
-      inkPixels++;
-      yellowScoreSum += (r + g) / 2 - b;
-      d[i] = d[i + 1] = d[i + 2] = 0;
-    } else {
-      d[i] = d[i + 1] = d[i + 2] = 255;
+      if (isInk) {
+        inkPixels++;
+        yellowScoreSum += (r + g) / 2 - b;
+        if (colInk && colPeakContrast) {
+          colInk[x]++;
+          if (lumContrast > colPeakContrast[x]) {
+            colPeakContrast[x] = lumContrast;
+          }
+        }
+        d[i] = d[i + 1] = d[i + 2] = 0;
+      } else {
+        d[i] = d[i + 1] = d[i + 2] = 255;
+      }
+      d[i + 3] = 255;
     }
-    d[i + 3] = 255;
   }
 
   ctx.putImageData(imgData, pad, pad);
+
+  // Two-pass relative-peak filtering: keep full crisp strokes for bright name glyphs while
+  // cleanly erasing dimmer gray-teal epithet/title glyphs relative to the crop's brightest glyphs.
+  if (options.filterDimGlyphs && colInk && colPeakContrast && inkPixels > 0) {
+    const runs: Array<{ xStart: number; xEnd: number; ink: number; peak: number }> = [];
+    let inRun = false;
+    let runStart = 0;
+    let runInk = 0;
+    let runPeak = 0;
+
+    for (let x = 0; x < scaledW; x++) {
+      if (colInk[x] > 0) {
+        if (!inRun) {
+          inRun = true;
+          runStart = x;
+          runInk = 0;
+          runPeak = 0;
+        }
+        runInk += colInk[x];
+        if (colPeakContrast[x] > runPeak) runPeak = colPeakContrast[x];
+      } else if (inRun) {
+        inRun = false;
+        runs.push({ xStart: runStart, xEnd: x, ink: runInk, peak: runPeak });
+      }
+    }
+    if (inRun) {
+      runs.push({ xStart: runStart, xEnd: scaledW, ink: runInk, peak: runPeak });
+    }
+
+    const significantPeaks = runs
+      .filter((r) => r.ink >= 24)
+      .map((r) => r.peak)
+      .sort((a, b) => b - a);
+
+    // Use 2nd-brightest glyph peak when available so a single stray bright speck can't skew the cutoff
+    const refPeak =
+      significantPeaks.length >= 2
+        ? significantPeaks[1]
+        : (significantPeaks[0] ?? 0);
+
+    if (refPeak > 0) {
+      const dimCutoff = refPeak * 0.82;
+      ctx.fillStyle = '#ffffff';
+      for (const run of runs) {
+        if (run.peak < dimCutoff) {
+          ctx.fillRect(
+            pad + run.xStart - 1,
+            pad,
+            run.xEnd - run.xStart + 2,
+            scaledH,
+          );
+          inkPixels = Math.max(0, inkPixels - run.ink);
+        }
+      }
+    }
+  }
 
   const avgYellowness = inkPixels > 0 ? yellowScoreSum / inkPixels : 0;
   const isBoosted = options.detectYellowBoost && inkPixels > 30 && avgYellowness > 55;
@@ -401,30 +471,17 @@ export function buildSingleUnitPatch(
   const baseDelta = Math.max(40, Math.min(130, Math.round(75 + (threshold - 148) * 0.5)));
 
   if (key === 'name') {
-    // Isolate bright white character name while stripping dimmer gray-teal epithet/title
-    const nameDelta = Math.max(120, Math.min(195, Math.round(158 + (threshold - 148) * 0.5)));
-    const brightOnly = buildAdaptiveStatsPatch(sourceCanvas, roi, {
-      contrastDelta: nameDelta,
-      useChannelBoost: false,
-      stripSuperscripts: false,
-      detectYellowBoost: false,
-    });
-    if (brightOnly.inkPixels >= 150) {
-      return {
-        canvas: brightOnly.canvas,
-        isBoosted: false,
-        strippedIndicatorCount: 0,
-      };
-    }
-    // Fallback for unusually dim captures where bright white text is muted
-    const fallback = buildAdaptiveStatsPatch(sourceCanvas, roi, {
+    // Pass 1 binarizes at normal adaptive contrast for crisp strokes;
+    // Pass 2 erases dimmer epithet/title glyphs relative to the crop's brightest name glyphs.
+    const res = buildAdaptiveStatsPatch(sourceCanvas, roi, {
       contrastDelta: baseDelta,
       useChannelBoost: false,
       stripSuperscripts: false,
       detectYellowBoost: false,
+      filterDimGlyphs: true,
     });
     return {
-      canvas: fallback.canvas,
+      canvas: res.canvas,
       isBoosted: false,
       strippedIndicatorCount: 0,
     };

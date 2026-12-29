@@ -171,6 +171,24 @@ function findBoundPortraitName(sig: Uint8Array, threshold = 8.0): string | undef
   return bestDist <= threshold ? bestName : undefined;
 }
 
+function normalizeZnccVector(vec: Float32Array): Float32Array {
+  let sum = 0;
+  for (let i = 0; i < vec.length; i++) sum += vec[i];
+  const mean = sum / vec.length;
+  const out = new Float32Array(vec.length);
+  let normSq = 0;
+  for (let i = 0; i < vec.length; i++) {
+    const d = vec[i] - mean;
+    out[i] = d;
+    normSq += d * d;
+  }
+  const norm = Math.sqrt(normSq);
+  if (norm > 0) {
+    for (let i = 0; i < out.length; i++) out[i] /= norm;
+  }
+  return out;
+}
+
 async function decodeTemplates(templates: DigitTemplateBank): Promise<Record<string, Float32Array>> {
   const out: Record<string, Float32Array> = {};
   const entries = Object.entries(templates).filter(([, url]) => Boolean(url));
@@ -191,7 +209,7 @@ async function decodeTemplates(templates: DigitTemplateBank): Promise<Record<str
         for (let i = 0; i < 16 * 24; i++) {
           vec[i] = d[i * 4] < 128 ? 1.0 : 0.0;
         }
-        out[digit] = vec;
+        out[digit] = normalizeZnccVector(vec);
       } catch {
         // Ignore malformed template
       }
@@ -325,7 +343,7 @@ function splitTouchingBox(
   ];
 }
 
-function segmentGlyphs(patch: OffscreenCanvas): GlyphBox[] {
+function segmentGlyphs(patch: OffscreenCanvas, includeSmallBoxes = false): GlyphBox[] {
   const ctx = patch.getContext('2d', { willReadFrequently: true });
   if (!ctx) return [];
   const { width: w, height: h } = patch;
@@ -361,26 +379,32 @@ function segmentGlyphs(patch: OffscreenCanvas): GlyphBox[] {
   for (const box of rawBoxes) {
     finalBoxes.push(...splitTouchingBox(box, colInk, data, w, h));
   }
-  return finalBoxes;
+
+  if (includeSmallBoxes || finalBoxes.length === 0) {
+    return finalBoxes;
+  }
+
+  // Reject short noise specks (superscript triangles, clipped label tips) and narrow border slivers
+  const maxH = Math.max(...finalBoxes.map((b) => b.h));
+  return finalBoxes.filter((box) => {
+    if (box.h < maxH * 0.55) return false;
+    const touchesEdge = box.x <= 12 || box.x + box.w >= w - 12;
+    if (touchesEdge && box.w < maxH * 0.22) return false;
+    return true;
+  });
 }
 
-function cosineSim(a: Float32Array, b: Float32Array): number {
+function dotProduct(a: Float32Array, b: Float32Array): number {
   let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
-  }
-  return normA === 0 || normB === 0 ? 0 : dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  for (let i = 0; i < a.length; i++) dot += a[i] * b[i];
+  return dot;
 }
 
 function matchDigitsOnPatch(patch: OffscreenCanvas): number | null {
   const tplEntries = Object.entries(decodedTemplates);
   if (tplEntries.length === 0) return null;
 
-  const boxes = segmentGlyphs(patch);
+  const boxes = segmentGlyphs(patch, false);
   if (boxes.length === 0) return null;
 
   let result = '';
@@ -389,20 +413,21 @@ function matchDigitsOnPatch(patch: OffscreenCanvas): number | null {
     normCtx.fillRect(0, 0, 16, 24);
     normCtx.drawImage(patch, box.x, box.y, box.w, box.h, 0, 0, 16, 24);
     const d = normCtx.getImageData(0, 0, 16, 24).data;
-    const vec = new Float32Array(16 * 24);
-    for (let i = 0; i < 16 * 24; i++) vec[i] = d[i * 4] < 128 ? 1.0 : 0.0;
+    const rawVec = new Float32Array(16 * 24);
+    for (let i = 0; i < 16 * 24; i++) rawVec[i] = d[i * 4] < 128 ? 1.0 : 0.0;
+    const znccVec = normalizeZnccVector(rawVec);
 
     let bestDigit: string | null = null;
     let bestScore = -1;
     for (const [digit, tVec] of tplEntries) {
-      const score = cosineSim(vec, tVec);
+      const score = dotProduct(znccVec, tVec);
       if (score > bestScore) {
         bestScore = score;
         bestDigit = digit;
       }
     }
 
-    if (bestScore < 0.72 || bestDigit === null) return null;
+    if (bestScore < 0.50 || bestDigit === null) return null;
     result += bestDigit;
   }
 
@@ -495,7 +520,7 @@ function buildAdaptivePatch(
   const isBoosted = inkPixels > 30 && avgYellowness > 55;
 
   if (stripSuperscripts && inkPixels > 0) {
-    const boxes = segmentGlyphs(patch);
+    const boxes = segmentGlyphs(patch, true);
     if (boxes.length > 1) {
       const maxH = Math.max(...boxes.map((b) => b.h));
       ctx.fillStyle = '#ffffff';

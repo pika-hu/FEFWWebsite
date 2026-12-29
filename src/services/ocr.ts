@@ -14,7 +14,8 @@ import type {
 import {
   countLoadedTemplates,
   decodeTemplateVectors,
-  matchNumberWithTemplates,
+  matchNumberWithDetails,
+  type FieldOcrMeta,
 } from './digitTemplates';
 import { buildSingleUnitPatch, getAdjustedRoi } from './imagePrep';
 import {
@@ -113,6 +114,7 @@ export interface TemplateMatchOptions {
 export interface SingleUnitExtractionResult {
   form: UnitFormState;
   boostedStats: BoostedStatMap;
+  fieldMeta: Partial<Record<StatKey | 'rating', FieldOcrMeta>>;
   nameMatchedKnown: boolean;
   classMatchedKnown: boolean;
 }
@@ -147,6 +149,7 @@ export async function extractUnitStats(
   };
 
   const rawBoosted: BoostedStatMap = {};
+  const fieldMeta: Partial<Record<StatKey | 'rating', FieldOcrMeta>> = {};
 
   // 1. Scan Numeric Fields First (Template Matching if enabled, with Tesseract fallback)
   const useTpl =
@@ -170,25 +173,47 @@ export async function extractUnitStats(
       calibration.threshold,
     );
 
-    if (isBoosted && key !== 'lv' && key !== 'hp') {
+    const isChecksumField = key !== 'lv' && key !== 'hp';
+    if (isBoosted && isChecksumField) {
       rawBoosted[key as StatKey | 'rating'] = true;
     }
 
     let parsedNum: number | null = null;
+    let matchMeta: FieldOcrMeta = {
+      usedFallback: false,
+      minScore: 1,
+      minMargin: 1,
+      alternatives: [],
+    };
 
     if (useTpl && templateOptions?.templates) {
       callbacks.onStatus(`Matching ${baseRoi.label}...`, 'matching');
-      parsedNum = await matchNumberWithTemplates(
+      const detailed = await matchNumberWithDetails(
         patch,
         templateOptions.templates,
         preDecodedTemplates,
       );
+      parsedNum = detailed.value;
+      if (parsedNum !== null && !Number.isNaN(parsedNum)) {
+        matchMeta = {
+          usedFallback: false,
+          minScore: detailed.minScore,
+          minMargin: detailed.minMargin,
+          alternatives: detailed.alternatives,
+        };
+      }
     }
 
     let parsedStr: string;
     if (parsedNum !== null && !Number.isNaN(parsedNum)) {
       parsedStr = String(parsedNum);
     } else {
+      matchMeta = {
+        usedFallback: true,
+        minScore: 0,
+        minMargin: 0,
+        alternatives: [],
+      };
       if (!numericParamsConfigured) {
         await worker.setParameters({
           tessedit_char_whitelist: '0123456789',
@@ -202,6 +227,10 @@ export async function extractUnitStats(
       } = await worker.recognize(patch);
       const digits = text.replace(/\D/g, '');
       parsedStr = digits ? String(parseInt(digits, 10)) : '';
+    }
+
+    if (isChecksumField) {
+      fieldMeta[key as StatKey | 'rating'] = matchMeta;
     }
 
     extracted[key] = parsedStr;
@@ -263,6 +292,7 @@ export async function extractUnitStats(
   return {
     form: extracted,
     boostedStats: normalizeBoostedStats(rawBoosted) ?? {},
+    fieldMeta,
     nameMatchedKnown: resolvedName.matchedKnown,
     classMatchedKnown: resolvedClass.matchedKnown,
   };

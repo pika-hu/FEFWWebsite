@@ -99,21 +99,20 @@ export function App() {
 
   return (
     <>
-      <Header
-        importMode={importMode}
-        onChangeImportMode={handleChangeImportMode}
-      />
+      <Header />
 
       <ToastContainer toasts={toasts} />
 
       {importMode === 'view-status' ? (
         <ViewStatusWorkspace
+          importMode={importMode}
           roster={roster}
           protagonistName={protagonistName}
           autoSaveVerified={autoSaveVerified}
           strictRosterGuard={strictRosterGuard}
           allowDuplicates={allowDuplicates}
           pendingEditEntry={pendingEditEntry}
+          onChangeImportMode={handleChangeImportMode}
           onChangeProtagonistName={handleChangeProtagonistName}
           onToggleAutoSaveVerified={setAutoSaveVerified}
           onToggleStrictRosterGuard={setStrictRosterGuard}
@@ -128,11 +127,13 @@ export function App() {
         />
       ) : (
         <UnitListWorkspace
+          importMode={importMode}
           roster={roster}
           protagonistName={protagonistName}
           autoSaveVerified={autoSaveVerified}
           strictRosterGuard={strictRosterGuard}
           allowDuplicates={allowDuplicates}
+          onChangeImportMode={handleChangeImportMode}
           onChangeProtagonistName={handleChangeProtagonistName}
           onToggleAutoSaveVerified={setAutoSaveVerified}
           onToggleStrictRosterGuard={setStrictRosterGuard}

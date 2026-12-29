@@ -4,9 +4,13 @@ import {
   autoExtractTemplatesFromImage,
   copyTemplatesJson,
   downloadTemplatesJson,
+  findChecksumFixSuggestion,
   getEffectiveDigitTemplates,
+  getSuspectFields,
   loadCustomDigitOverrides,
   saveCustomDigitOverrides,
+  type ChecksumFixSuggestion,
+  type FieldOcrMeta,
 } from '../services/digitTemplates';
 import {
   buildDebugCropItems,
@@ -33,6 +37,7 @@ import type {
   BoostedStatMap,
   CalibrationSettings,
   DigitTemplateBank,
+  ImportMode,
   OcrBadgeState,
   RosterCache,
   SavedUnit,
@@ -56,15 +61,18 @@ import { UnitEditorCard } from './UnitEditorCard';
 interface SingleUnitBatchReviewData {
   form: UnitFormState;
   boostedStats: BoostedStatMap;
+  fieldMeta: Partial<Record<StatKey | 'rating', FieldOcrMeta>>;
 }
 
 interface ViewStatusWorkspaceProps {
+  importMode: ImportMode;
   roster: RosterCache;
   protagonistName: string;
   autoSaveVerified: boolean;
   strictRosterGuard: boolean;
   allowDuplicates: boolean;
   pendingEditEntry: { unit: SavedUnit; entryKey: string } | null;
+  onChangeImportMode: (mode: ImportMode) => void;
   onChangeProtagonistName: (name: string) => void;
   onToggleAutoSaveVerified: (checked: boolean) => void;
   onToggleStrictRosterGuard: (checked: boolean) => void;
@@ -79,12 +87,14 @@ interface ViewStatusWorkspaceProps {
 }
 
 export function ViewStatusWorkspace({
+  importMode,
   roster,
   protagonistName,
   autoSaveVerified,
   strictRosterGuard,
   allowDuplicates,
   pendingEditEntry,
+  onChangeImportMode,
   onChangeProtagonistName,
   onToggleAutoSaveVerified,
   onToggleStrictRosterGuard,
@@ -131,9 +141,19 @@ export function ViewStatusWorkspace({
   // Extracted unit form state
   const [unitForm, setUnitForm] = useState<UnitFormState>(() => createEmptyUnitForm());
   const [boostedStats, setBoostedStats] = useState<BoostedStatMap>({});
+  const [fieldMeta, setFieldMeta] = useState<Partial<Record<StatKey | 'rating', FieldOcrMeta>>>({});
   const [editingEntryKey, setEditingEntryKey] = useState<string | null>(null);
   const [hasEditedOrScanned, setHasEditedOrScanned] = useState(false);
   const [ocrBadge, setOcrBadge] = useState<OcrBadgeState>({ label: 'Ready', tone: 'idle' });
+
+  const checksumSuggestion = useMemo(
+    () => findChecksumFixSuggestion(unitForm, fieldMeta),
+    [unitForm, fieldMeta],
+  );
+  const suspectFields = useMemo(
+    () => getSuspectFields(fieldMeta, checksumSuggestion),
+    [fieldMeta, checksumSuggestion],
+  );
 
   // Multi-image batch queue state
   const [batchQueue, setBatchQueue] = useState<BatchQueueItem<SingleUnitBatchReviewData>[]>([]);
@@ -205,6 +225,7 @@ export function ViewStatusWorkspace({
     setBoostedStats(
       pendingEditEntry.unit.boostedStats ? { ...pendingEditEntry.unit.boostedStats } : {},
     );
+    setFieldMeta({});
     showToast(`Loaded ${pendingEditEntry.unit.name} into editor.`, 'info');
     onConsumedPendingEditEntry();
   }, [pendingEditEntry, onConsumedPendingEditEntry, showToast]);
@@ -310,6 +331,7 @@ export function ViewStatusWorkspace({
     setHasEditedOrScanned(true);
     setEditingEntryKey(null);
     setBoostedStats({});
+    setFieldMeta({});
     setOcrBadge({ label: 'Loading OCR...', tone: 'working' });
 
     try {
@@ -317,6 +339,7 @@ export function ViewStatusWorkspace({
       const {
         form: extracted,
         boostedStats: extractedBoosted,
+        fieldMeta: extractedFieldMeta,
         nameMatchedKnown,
         classMatchedKnown,
       } = await extractUnitStats(
@@ -342,6 +365,7 @@ export function ViewStatusWorkspace({
 
       setUnitForm(extracted);
       setBoostedStats(extractedBoosted);
+      setFieldMeta(extractedFieldMeta);
       const { isValid, sum, rating } = computeChecksum(extracted);
       const trimmedName = extracted.name.trim();
       const strictBlockedName = strictRosterGuardRef.current && !nameMatchedKnown;
@@ -352,6 +376,7 @@ export function ViewStatusWorkspace({
       const reviewPayload: SingleUnitBatchReviewData = {
         form: extracted,
         boostedStats: extractedBoosted,
+        fieldMeta: extractedFieldMeta,
       };
 
       if (passesAll) {
@@ -541,6 +566,7 @@ export function ViewStatusWorkspace({
       if (item.reviewData) {
         setHasEditedOrScanned(true);
         setBoostedStats(item.reviewData.boostedStats);
+        setFieldMeta(item.reviewData.fieldMeta);
         setUnitForm(item.reviewData.form);
         const { isValid } = computeChecksum(item.reviewData.form);
         setOcrBadge(
@@ -590,11 +616,13 @@ export function ViewStatusWorkspace({
           redrawOverlay();
 
           setBoostedStats({});
+          setFieldMeta({});
           setEditingEntryKey(null);
           setHasEditedOrScanned(true);
           const {
             form: extracted,
             boostedStats: extractedBoosted,
+            fieldMeta: extractedFieldMeta,
             nameMatchedKnown,
             classMatchedKnown,
           } = await extractUnitStats(
@@ -621,9 +649,11 @@ export function ViewStatusWorkspace({
 
           setUnitForm(extracted);
           setBoostedStats(extractedBoosted);
+          setFieldMeta(extractedFieldMeta);
           const reviewPayload: SingleUnitBatchReviewData = {
             form: extracted,
             boostedStats: extractedBoosted,
+            fieldMeta: extractedFieldMeta,
           };
           const { isValid, sum, rating } = computeChecksum(extracted);
           const trimmedName = extracted.name.trim();
@@ -730,6 +760,7 @@ export function ViewStatusWorkspace({
         if (target.reviewData) {
           setUnitForm(target.reviewData.form);
           setBoostedStats(target.reviewData.boostedStats);
+          setFieldMeta(target.reviewData.fieldMeta);
           setOcrBadge({ label: 'Check Stats ⚠', tone: 'warn' });
         }
       }
@@ -929,6 +960,14 @@ export function ViewStatusWorkspace({
   const handleFieldChange = useCallback((key: keyof UnitFormState, value: string) => {
     setHasEditedOrScanned(true);
     setUnitForm((prev) => ({ ...prev, [key]: value }));
+    if (key === 'rating' || (STAT_KEYS as readonly string[]).includes(key)) {
+      setFieldMeta((prev) => {
+        if (!prev[key as StatKey | 'rating']) return prev;
+        const next = { ...prev };
+        delete next[key as StatKey | 'rating'];
+        return next;
+      });
+    }
   }, []);
 
   const handleToggleBoostedStat = useCallback((key: StatKey) => {
@@ -949,49 +988,78 @@ export function ViewStatusWorkspace({
     });
   }, []);
 
-  const handleSaveUnit = useCallback(() => {
-    const name = unitForm.name.trim();
-    if (!name) {
-      showToast('Please enter a Character Name before saving.', 'warn');
-      return;
-    }
-    const incoming = formStateToSavedUnit(unitForm, 'manual', boostedStats);
-    const result = mergeUnitFull(rosterRef.current, incoming, {
-      allowDuplicates: allowDuplicatesRef.current,
-      targetKey: editingEntryKey,
-    });
-    if (result.action === 'duplicate') {
+  const saveFormToRoster = useCallback(
+    (formToSave: UnitFormState, boostedToSave: BoostedStatMap) => {
+      const name = formToSave.name.trim();
+      if (!name) {
+        showToast('Please enter a Character Name before saving.', 'warn');
+        return;
+      }
+      const incoming = formStateToSavedUnit(formToSave, 'manual', boostedToSave);
+      const result = mergeUnitFull(rosterRef.current, incoming, {
+        allowDuplicates: allowDuplicatesRef.current,
+        targetKey: editingEntryKey,
+      });
+      if (result.action === 'duplicate') {
+        showToast(
+          `Exact match for ${result.unit.name} already in cache — no duplicate created.`,
+          'info',
+        );
+        return;
+      }
+      rosterRef.current = result.roster;
+      onUpdateRoster(result.roster);
+      setEditingEntryKey(result.entryKey);
+      if (batchQueueRef.current.length > 1) {
+        const qIdx = activeBatchIdxRef.current;
+        setBatchQueue((prev) =>
+          prev.map((it, idx) =>
+            idx === qIdx
+              ? {
+                  ...it,
+                  status: 'done',
+                  summary: `${result.unit.name} (Lv.${result.unit.lv}) ✓`,
+                  reviewData: { form: formToSave, boostedStats: boostedToSave, fieldMeta: {} },
+                }
+              : it,
+          ),
+        );
+      }
       showToast(
-        `Exact match for ${result.unit.name} already in cache — no duplicate created.`,
-        'info',
+        result.action === 'created'
+          ? `Saved ${result.entryKey} (${result.unit.class}, Lv.${result.unit.lv}) to localStorage.`
+          : `Updated ${result.entryKey} (${result.unit.class}, Lv.${result.unit.lv}) in localStorage.`,
+        'success',
       );
-      return;
-    }
-    rosterRef.current = result.roster;
-    onUpdateRoster(result.roster);
-    setEditingEntryKey(result.entryKey);
-    if (batchQueueRef.current.length > 1) {
-      const qIdx = activeBatchIdxRef.current;
-      setBatchQueue((prev) =>
-        prev.map((it, idx) =>
-          idx === qIdx
-            ? {
-                ...it,
-                status: 'done',
-                summary: `${result.unit.name} (Lv.${result.unit.lv}) ✓`,
-                reviewData: { form: unitForm, boostedStats },
-              }
-            : it,
-        ),
-      );
-    }
-    showToast(
-      result.action === 'created'
-        ? `Saved ${result.entryKey} (${result.unit.class}, Lv.${result.unit.lv}) to localStorage.`
-        : `Updated ${result.entryKey} (${result.unit.class}, Lv.${result.unit.lv}) in localStorage.`,
-      'success',
-    );
-  }, [boostedStats, editingEntryKey, onUpdateRoster, showToast, unitForm]);
+    },
+    [editingEntryKey, onUpdateRoster, showToast],
+  );
+
+  const handleSaveUnit = useCallback(() => {
+    saveFormToRoster(unitForm, boostedStats);
+  }, [boostedStats, saveFormToRoster, unitForm]);
+
+  const handleApplyChecksumSuggestion = useCallback(
+    (suggestion: ChecksumFixSuggestion, saveImmediately: boolean) => {
+      const nextForm: UnitFormState = {
+        ...unitForm,
+        [suggestion.field]: String(suggestion.toValue),
+      };
+      setHasEditedOrScanned(true);
+      setUnitForm(nextForm);
+      setFieldMeta({});
+      setOcrBadge({ label: 'Verified ✓', tone: 'verified' });
+      if (saveImmediately) {
+        saveFormToRoster(nextForm, boostedStats);
+      } else {
+        showToast(
+          `Applied ${suggestion.label} ${suggestion.fromValue} → ${suggestion.toValue} (Rating verified ✓).`,
+          'success',
+        );
+      }
+    },
+    [boostedStats, saveFormToRoster, showToast, unitForm],
+  );
 
   const handleEditUnit = useCallback(
     (unit: SavedUnit, entryKey: string) => {
@@ -999,6 +1067,7 @@ export function ViewStatusWorkspace({
       setEditingEntryKey(entryKey);
       setUnitForm(unitToFormState(unit));
       setBoostedStats(unit.boostedStats ? { ...unit.boostedStats } : {});
+      setFieldMeta({});
       showToast(`Loaded ${entryKey} into editor.`, 'info');
     },
     [showToast],
@@ -1070,10 +1139,12 @@ export function ViewStatusWorkspace({
       <section className="lg:col-span-7 flex flex-col gap-4">
         <GeneralSettingsCard
           idPrefix="view-status"
+          importMode={importMode}
           protagonistName={protagonistName}
           autoSaveVerified={autoSaveVerified}
           strictRosterGuard={strictRosterGuard}
           allowDuplicates={allowDuplicates}
+          onChangeImportMode={onChangeImportMode}
           onChangeProtagonistName={onChangeProtagonistName}
           onToggleAutoSaveVerified={onToggleAutoSaveVerified}
           onToggleStrictRosterGuard={onToggleStrictRosterGuard}
@@ -1158,8 +1229,11 @@ export function ViewStatusWorkspace({
           boostedStats={boostedStats}
           ocrBadge={ocrBadge}
           hasEditedOrScanned={hasEditedOrScanned}
+          suspectFields={suspectFields}
+          checksumSuggestion={checksumSuggestion}
           onFieldChange={handleFieldChange}
           onToggleBoostedStat={handleToggleBoostedStat}
+          onApplyChecksumSuggestion={handleApplyChecksumSuggestion}
           onSubmit={handleSaveUnit}
         />
 

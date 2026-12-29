@@ -57,14 +57,14 @@ export const BASE_ROIS: Record<RoiKey, RoiDef> = {
   // Class text sits between the left class sprite icon (~0.109) and right movement/weapon icon (~0.226)
   class:  { x: 0.112, y: 0.398, w: 0.115, h: 0.036, kind: 'text', color: '#c084fc', label: 'Class' },
 
-  // Center-Left Basic Stats
-  str:    { x: 0.389, y: 0.218, w: 0.042, h: 0.040, kind: 'num',  color: '#f87171', label: 'Str' },
-  mag:    { x: 0.389, y: 0.265, w: 0.042, h: 0.040, kind: 'num',  color: '#e879f9', label: 'Mag' },
-  spd:    { x: 0.389, y: 0.312, w: 0.042, h: 0.040, kind: 'num',  color: '#34d399', label: 'Spd' },
-  dex:    { x: 0.389, y: 0.359, w: 0.042, h: 0.040, kind: 'num',  color: '#fb923c', label: 'Dex' },
+  // Center-Left Basic Stats (x=0.394 clears trailing "g" on the "Mag" label)
+  str:    { x: 0.394, y: 0.218, w: 0.039, h: 0.040, kind: 'num',  color: '#f87171', label: 'Str' },
+  mag:    { x: 0.394, y: 0.265, w: 0.039, h: 0.040, kind: 'num',  color: '#e879f9', label: 'Mag' },
+  spd:    { x: 0.394, y: 0.312, w: 0.039, h: 0.040, kind: 'num',  color: '#34d399', label: 'Spd' },
+  dex:    { x: 0.394, y: 0.359, w: 0.039, h: 0.040, kind: 'num',  color: '#fb923c', label: 'Dex' },
 
-  // Center-Right Rating & Basic Stats
-  rating: { x: 0.522, y: 0.167, w: 0.056, h: 0.042, kind: 'num',  color: '#fbbf24', label: 'Rating' },
+  // Center-Right Rating & Basic Stats (x=0.527 clears trailing "g" on the "Rating" label)
+  rating: { x: 0.527, y: 0.167, w: 0.052, h: 0.042, kind: 'num',  color: '#fbbf24', label: 'Rating' },
   def:    { x: 0.526, y: 0.218, w: 0.042, h: 0.040, kind: 'num',  color: '#94a3b8', label: 'Def' },
   res:    { x: 0.526, y: 0.265, w: 0.042, h: 0.040, kind: 'num',  color: '#818cf8', label: 'Res' },
   lck:    { x: 0.526, y: 0.312, w: 0.042, h: 0.040, kind: 'num',  color: '#fde047', label: 'Lck' },

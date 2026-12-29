@@ -50,6 +50,7 @@ import {
 import { createBatchQueue, type BatchQueueItem } from '../types/batch';
 import type {
   DigitTemplateBank,
+  ImportMode,
   RosterCache,
   SavedUnit,
   StatKey,
@@ -74,11 +75,13 @@ import {
 import { UnitListRowCropStrip } from './UnitListRowCropStrip';
 
 interface UnitListWorkspaceProps {
+  importMode: ImportMode;
   roster: RosterCache;
   protagonistName: string;
   autoSaveVerified: boolean;
   strictRosterGuard: boolean;
   allowDuplicates: boolean;
+  onChangeImportMode: (mode: ImportMode) => void;
   onChangeProtagonistName: (name: string) => void;
   onToggleAutoSaveVerified: (checked: boolean) => void;
   onToggleStrictRosterGuard: (checked: boolean) => void;
@@ -102,11 +105,13 @@ const EMPTY_SESSION_STATS: LiveScrollSessionStats = {
 const LIVE_PREVIEW_INTERVAL_MS = 66; // ~15 fps smooth preview without GPU buffer churn
 
 export function UnitListWorkspace({
+  importMode,
   roster,
   protagonistName,
   autoSaveVerified,
   strictRosterGuard,
   allowDuplicates,
+  onChangeImportMode,
   onChangeProtagonistName,
   onToggleAutoSaveVerified,
   onToggleStrictRosterGuard,
@@ -1275,10 +1280,12 @@ export function UnitListWorkspace({
       <section className="lg:col-span-7 flex flex-col gap-4">
         <GeneralSettingsCard
           idPrefix="unit-list"
+          importMode={importMode}
           protagonistName={protagonistName}
           autoSaveVerified={autoSaveVerified}
           strictRosterGuard={strictRosterGuard}
           allowDuplicates={allowDuplicates}
+          onChangeImportMode={onChangeImportMode}
           onChangeProtagonistName={onChangeProtagonistName}
           onToggleAutoSaveVerified={onToggleAutoSaveVerified}
           onToggleStrictRosterGuard={onToggleStrictRosterGuard}

@@ -331,7 +331,7 @@ export function buildAdaptiveCellPatch(
 
   let strippedIndicatorCount = 0;
   if (options.stripSuperscripts && inkPixels > 0) {
-    const boxes = segmentGlyphsFromPatch(patch);
+    const boxes = segmentGlyphsFromPatch(patch, true);
     if (boxes.length > 1) {
       const maxH = Math.max(...boxes.map((b) => b.h));
       ctx.fillStyle = '#ffffff';

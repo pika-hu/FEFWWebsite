@@ -1,9 +1,15 @@
+import { useState } from 'react';
+import type { ImportMode } from '../types/unit';
+import { HelpModal } from './HelpModal';
+
 interface GeneralSettingsCardProps {
   idPrefix: string;
+  importMode: ImportMode;
   protagonistName: string;
   autoSaveVerified: boolean;
   strictRosterGuard: boolean;
   allowDuplicates: boolean;
+  onChangeImportMode: (mode: ImportMode) => void;
   onChangeProtagonistName: (name: string) => void;
   onToggleAutoSaveVerified: (checked: boolean) => void;
   onToggleStrictRosterGuard: (checked: boolean) => void;
@@ -12,19 +18,87 @@ interface GeneralSettingsCardProps {
 
 export function GeneralSettingsCard({
   idPrefix,
+  importMode,
   protagonistName,
   autoSaveVerified,
   strictRosterGuard,
   allowDuplicates,
+  onChangeImportMode,
   onChangeProtagonistName,
   onToggleAutoSaveVerified,
   onToggleStrictRosterGuard,
   onToggleAllowDuplicates,
 }: GeneralSettingsCardProps) {
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
   const inputId = `${idPrefix}-protagonist-input`;
 
   return (
     <div className="bg-[#102026] border border-[#243f49] rounded-xl px-4 py-3 flex flex-col gap-2.5 text-xs">
+      {/* Extractor Mode Subtitle, Toggle & Help Widget */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2.5 border-b border-[#1e353e]">
+        <p className="text-xs text-slate-400">
+          {importMode === 'view-status' ? (
+            <>
+              Single-unit mode: <span className="text-slate-200">View Status</span>,{' '}
+              <span className="text-slate-200">Merge Causality</span> &amp;{' '}
+              <span className="text-slate-200">Stats</span> (16:9)
+            </>
+          ) : (
+            <>
+              Multi-unit mode: <span className="text-slate-200">Unit List</span> (Status &amp;
+              Basic Stats tabs, 16:9)
+            </>
+          )}
+        </p>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <div
+            role="tablist"
+            aria-label="Import screen mode"
+            className="inline-flex items-center rounded-lg bg-[#0b161a] border border-[#243f49] p-1 gap-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={importMode === 'view-status'}
+              onClick={() => onChangeImportMode('view-status')}
+              className={`px-3 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                importMode === 'view-status'
+                  ? 'bg-amber-400 text-slate-950 shadow'
+                  : 'text-slate-300 hover:text-white hover:bg-[#152931]'
+              }`}
+            >
+              Single Unit
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={importMode === 'unit-list'}
+              onClick={() => onChangeImportMode('unit-list')}
+              className={`px-3 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                importMode === 'unit-list'
+                  ? 'bg-amber-400 text-slate-950 shadow'
+                  : 'text-slate-300 hover:text-white hover:bg-[#152931]'
+              }`}
+            >
+              Multi-Unit
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsHelpOpen(true)}
+            aria-label="Open help guide"
+            title="How to use the Unit Stat Extractor"
+            className="w-7 h-7 rounded-full bg-[#0b161a] hover:bg-[#162c34] border border-[#2c515e] hover:border-amber-400/70 text-slate-300 hover:text-amber-300 font-bold text-xs flex items-center justify-center transition cursor-pointer"
+          >
+            ?
+          </button>
+        </div>
+      </div>
+
+      <HelpModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} />
+
       <div className="flex flex-wrap items-center gap-2.5">
         <label
           htmlFor={inputId}
