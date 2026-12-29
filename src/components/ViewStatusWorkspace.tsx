@@ -80,6 +80,8 @@ interface ViewStatusWorkspaceProps {
   onConsumedPendingEditEntry: () => void;
   onUpdateRoster: (next: RosterCache) => void;
   onRemoveUnit: (entryKey: string) => void;
+  onOpenSaveModal: () => void;
+  onOpenLoadModal: () => void;
   onCopyJson: () => void;
   onExportJson: () => void;
   onClearCache: () => void;
@@ -102,6 +104,8 @@ export function ViewStatusWorkspace({
   onConsumedPendingEditEntry,
   onUpdateRoster,
   onRemoveUnit,
+  onOpenSaveModal,
+  onOpenLoadModal,
   onCopyJson,
   onExportJson,
   onClearCache,
@@ -1241,6 +1245,8 @@ export function ViewStatusWorkspace({
           roster={roster}
           onEditUnit={handleEditUnit}
           onRemoveUnit={onRemoveUnit}
+          onSaveRoster={onOpenSaveModal}
+          onLoadRoster={onOpenLoadModal}
           onCopyJson={onCopyJson}
           onExportJson={onExportJson}
           onClearCache={onClearCache}

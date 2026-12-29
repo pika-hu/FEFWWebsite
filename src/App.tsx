@@ -1,5 +1,7 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Header } from './components/Header';
+import { SavedRostersPage } from './components/SavedRostersPage';
+import { SaveSlotModal, type SaveSlotModalMode } from './components/SaveSlotModal';
 import { ToastContainer } from './components/ToastContainer';
 import { UnitListWorkspace } from './components/UnitListWorkspace';
 import { ViewStatusWorkspace } from './components/ViewStatusWorkspace';
@@ -17,14 +19,34 @@ import {
   saveProtagonistName,
   writeRosterCache,
 } from './services/rosterStore';
+import {
+  cloneRoster,
+  countOccupiedSlots,
+  createSaveSlotEntry,
+  downloadSlotJson,
+  parseRosterJsonImport,
+  readSaveSlots,
+  writeSaveSlots,
+} from './services/saveSlotStore';
+import type { AppPage, SaveSlot, SaveSlotMap } from './types/saveSlot';
 import type { ImportMode, RosterCache, SavedUnit } from './types/unit';
+
+function getPageFromHash(): AppPage {
+  return window.location.hash === '#saved-rosters' ? 'saved-rosters' : 'extractor';
+}
 
 export function App() {
   const { toasts, showToast } = useToasts();
 
+  // Hash-synced multi-page navigation (GitHub Pages safe)
+  const [activePage, setActivePage] = useState<AppPage>(() => getPageFromHash());
+
   // Shared cross-mode state
   const [importMode, setImportMode] = useState<ImportMode>(() => loadImportMode());
   const [roster, setRoster] = useState<RosterCache>(() => readRosterCache());
+  const [saveSlots, setSaveSlots] = useState<SaveSlotMap>(() => readSaveSlots());
+  const [activeSlotId, setActiveSlotId] = useState<number | null>(null);
+  const [saveSlotModalMode, setSaveSlotModalMode] = useState<SaveSlotModalMode>(null);
   const [protagonistName, setProtagonistName] = useState<string>(() => loadProtagonistName());
   const [autoSaveVerified, setAutoSaveVerified] = useState(true);
   const [strictRosterGuard, setStrictRosterGuard] = useState(true);
@@ -36,6 +58,24 @@ export function App() {
 
   const rosterRef = useRef(roster);
   rosterRef.current = roster;
+  const saveSlotsRef = useRef(saveSlots);
+  saveSlotsRef.current = saveSlots;
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setActivePage(getPageFromHash());
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  const handleNavigate = useCallback((page: AppPage) => {
+    setActivePage(page);
+    const nextHash = page === 'saved-rosters' ? '#saved-rosters' : '#extractor';
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
+  }, []);
 
   const handleChangeImportMode = useCallback((mode: ImportMode) => {
     setImportMode(mode);
@@ -75,7 +115,7 @@ export function App() {
     saveImportMode('view-status');
   }, []);
 
-  // Header actions
+  // Cached roster actions
   const handleCopyJson = useCallback(async () => {
     const ok = await copyRosterJson(rosterRef.current);
     if (ok) {
@@ -94,16 +134,169 @@ export function App() {
     clearRosterCache();
     rosterRef.current = {};
     setRoster({});
+    setActiveSlotId(null);
     showToast('Local roster cache cleared.', 'info');
   }, [showToast]);
 
+  // Save Slot persistence & actions
+  const persistSaveSlots = useCallback(
+    (next: SaveSlotMap): boolean => {
+      const res = writeSaveSlots(next);
+      if (!res.ok) {
+        showToast(res.error || 'Failed to persist save slots.', 'error');
+        return false;
+      }
+      saveSlotsRef.current = next;
+      setSaveSlots(next);
+      return true;
+    },
+    [showToast],
+  );
+
+  const handleSaveToSlot = useCallback(
+    (slotId: number, name: string) => {
+      const current = rosterRef.current;
+      const count = Object.keys(current).length;
+      if (count === 0) {
+        showToast('Cached Roster is empty — add units before saving to a slot.', 'warn');
+        return;
+      }
+      const entry = createSaveSlotEntry(slotId, name, current);
+      const next: SaveSlotMap = { ...saveSlotsRef.current, [slotId]: entry };
+      if (persistSaveSlots(next)) {
+        setActiveSlotId(slotId);
+        showToast(`Saved "${entry.name}" (${entry.unitCount} units) to Slot ${slotId}.`, 'success');
+      }
+    },
+    [persistSaveSlots, showToast],
+  );
+
+  const handleLoadFromSlot = useCallback(
+    (slotId: number, navigateToExtractor = false) => {
+      const slot = saveSlotsRef.current[slotId];
+      if (!slot) {
+        showToast(`Slot ${slotId} is empty.`, 'warn');
+        return;
+      }
+      const cloned = cloneRoster(slot.roster);
+      handleUpdateRoster(cloned);
+      setActiveSlotId(slotId);
+      if (navigateToExtractor) {
+        handleNavigate('extractor');
+      }
+      showToast(`Loaded "${slot.name}" (${slot.unitCount} units) from Slot ${slotId}.`, 'success');
+    },
+    [handleNavigate, handleUpdateRoster, showToast],
+  );
+
+  const handleRenameSlot = useCallback(
+    (slotId: number, name: string) => {
+      const existing = saveSlotsRef.current[slotId];
+      if (!existing) return;
+      const trimmed = name.trim() || `Slot ${slotId}`;
+      const next: SaveSlotMap = {
+        ...saveSlotsRef.current,
+        [slotId]: { ...existing, name: trimmed },
+      };
+      if (persistSaveSlots(next)) {
+        showToast(`Renamed Slot ${slotId} to "${trimmed}".`, 'success');
+      }
+    },
+    [persistSaveSlots, showToast],
+  );
+
+  const handleDeleteSlot = useCallback(
+    (slotId: number) => {
+      const existing = saveSlotsRef.current[slotId];
+      if (!existing) return;
+      const next: SaveSlotMap = { ...saveSlotsRef.current };
+      delete next[slotId];
+      if (persistSaveSlots(next)) {
+        if (activeSlotId === slotId) setActiveSlotId(null);
+        showToast(`Deleted "${existing.name}" from Slot ${slotId}.`, 'info');
+      }
+    },
+    [activeSlotId, persistSaveSlots, showToast],
+  );
+
+  const handleImportJsonToSlot = useCallback(
+    (slotId: number, rawText: string, fileName: string) => {
+      try {
+        const imported = parseRosterJsonImport(rawText);
+        const fallbackName = fileName.replace(/\.json$/i, '').trim() || `Slot ${slotId}`;
+        const slotName = imported.suggestedName || fallbackName;
+        const entry = createSaveSlotEntry(slotId, slotName, imported.roster);
+        const next: SaveSlotMap = { ...saveSlotsRef.current, [slotId]: entry };
+        if (persistSaveSlots(next)) {
+          showToast(
+            `Imported ${imported.unitCount} unit(s) into Slot ${slotId} ("${entry.name}").`,
+            'success',
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to import roster JSON.';
+        showToast(msg, 'error');
+      }
+    },
+    [persistSaveSlots, showToast],
+  );
+
+  const handleCopySlotJson = useCallback(
+    async (slot: SaveSlot) => {
+      const ok = await copyRosterJson(slot.roster);
+      if (ok) {
+        showToast(`Copied "${slot.name}" JSON to clipboard.`, 'success');
+      } else {
+        showToast('Unable to copy automatically — use Download JSON.', 'warn');
+      }
+    },
+    [showToast],
+  );
+
+  const handleDownloadSlotJson = useCallback(
+    (slot: SaveSlot) => {
+      downloadSlotJson(slot);
+      showToast(`Downloaded "${slot.name}" JSON file.`, 'success');
+    },
+    [showToast],
+  );
+
+  const currentCacheCount = Object.keys(roster).length;
+  const savedSlotCount = countOccupiedSlots(saveSlots);
+
   return (
     <>
-      <Header />
+      <Header
+        activePage={activePage}
+        savedSlotCount={savedSlotCount}
+        onNavigate={handleNavigate}
+      />
 
       <ToastContainer toasts={toasts} />
 
-      {importMode === 'view-status' ? (
+      <SaveSlotModal
+        mode={saveSlotModalMode}
+        slots={saveSlots}
+        activeSlotId={activeSlotId}
+        currentUnitCount={currentCacheCount}
+        onSaveToSlot={handleSaveToSlot}
+        onLoadFromSlot={(slotId) => handleLoadFromSlot(slotId, false)}
+        onClose={() => setSaveSlotModalMode(null)}
+      />
+
+      {activePage === 'saved-rosters' ? (
+        <SavedRostersPage
+          slots={saveSlots}
+          activeSlotId={activeSlotId}
+          currentCacheCount={currentCacheCount}
+          onLoadIntoExtractor={(slotId) => handleLoadFromSlot(slotId, true)}
+          onRenameSlot={handleRenameSlot}
+          onDeleteSlot={handleDeleteSlot}
+          onImportJsonToSlot={handleImportJsonToSlot}
+          onCopySlotJson={(slot) => void handleCopySlotJson(slot)}
+          onDownloadSlotJson={handleDownloadSlotJson}
+        />
+      ) : importMode === 'view-status' ? (
         <ViewStatusWorkspace
           importMode={importMode}
           roster={roster}
@@ -120,6 +313,8 @@ export function App() {
           onConsumedPendingEditEntry={() => setPendingEditEntry(null)}
           onUpdateRoster={handleUpdateRoster}
           onRemoveUnit={handleRemoveUnit}
+          onOpenSaveModal={() => setSaveSlotModalMode('save')}
+          onOpenLoadModal={() => setSaveSlotModalMode('load')}
           onCopyJson={() => void handleCopyJson()}
           onExportJson={handleExportJson}
           onClearCache={handleClearCache}
@@ -141,6 +336,8 @@ export function App() {
           onUpdateRoster={handleUpdateRoster}
           onEditUnitInSingleView={handleEditUnitFromUnitList}
           onRemoveUnit={handleRemoveUnit}
+          onOpenSaveModal={() => setSaveSlotModalMode('save')}
+          onOpenLoadModal={() => setSaveSlotModalMode('load')}
           onCopyJson={() => void handleCopyJson()}
           onExportJson={handleExportJson}
           onClearCache={handleClearCache}

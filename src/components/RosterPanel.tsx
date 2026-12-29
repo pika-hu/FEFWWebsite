@@ -14,6 +14,8 @@ interface RosterPanelProps {
   roster: RosterCache;
   onEditUnit: (unit: SavedUnit, entryKey: string) => void;
   onRemoveUnit: (entryKey: string) => void;
+  onSaveRoster: () => void;
+  onLoadRoster: () => void;
   onCopyJson: () => void;
   onExportJson: () => void;
   onClearCache: () => void;
@@ -23,6 +25,8 @@ export function RosterPanel({
   roster,
   onEditUnit,
   onRemoveUnit,
+  onSaveRoster,
+  onLoadRoster,
   onCopyJson,
   onExportJson,
   onClearCache,
@@ -105,6 +109,20 @@ export function RosterPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onSaveRoster}
+              className="px-2.5 py-1 bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/50 text-emerald-200 rounded-md text-[11px] font-medium transition cursor-pointer"
+            >
+              Save Roster
+            </button>
+            <button
+              type="button"
+              onClick={onLoadRoster}
+              className="px-2.5 py-1 bg-sky-700/30 hover:bg-sky-700/45 border border-sky-500/50 text-sky-200 rounded-md text-[11px] font-medium transition cursor-pointer"
+            >
+              Load Roster
+            </button>
             <button
               type="button"
               onClick={onCopyJson}

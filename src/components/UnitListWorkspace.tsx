@@ -89,6 +89,8 @@ interface UnitListWorkspaceProps {
   onUpdateRoster: (next: RosterCache) => void;
   onEditUnitInSingleView: (unit: SavedUnit, entryKey: string) => void;
   onRemoveUnit: (entryKey: string) => void;
+  onOpenSaveModal: () => void;
+  onOpenLoadModal: () => void;
   onCopyJson: () => void;
   onExportJson: () => void;
   onClearCache: () => void;
@@ -119,6 +121,8 @@ export function UnitListWorkspace({
   onUpdateRoster,
   onEditUnitInSingleView,
   onRemoveUnit,
+  onOpenSaveModal,
+  onOpenLoadModal,
   onCopyJson,
   onExportJson,
   onClearCache,
@@ -1412,6 +1416,8 @@ export function UnitListWorkspace({
           roster={roster}
           onEditUnit={onEditUnitInSingleView}
           onRemoveUnit={onRemoveUnit}
+          onSaveRoster={onOpenSaveModal}
+          onLoadRoster={onOpenLoadModal}
           onCopyJson={onCopyJson}
           onExportJson={onExportJson}
           onClearCache={onClearCache}
