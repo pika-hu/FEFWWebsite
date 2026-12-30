@@ -2,7 +2,7 @@
 
 I'm someone who loves min-maxing and Fire Emblem Fortune's Weave provides lots of opportunities to do so. However the in-game utilities are not really conducive to deep analysis and extracting in-game information into a spreadsheet was an arduous and repetitive task prone to user error, especially when rosters become large and the desire to record stats becomes more frequent.
 
-So I vibe-coded a 100% client-side web application for extracting, validating, managing, comparing, and exporting unit stats from **Fire Emblem: Fortune’s Weave** screenshots or live capture feeds (capture card --> OBS).
+So I vibe-coded a 100% client-side web application for extracting, validating, managing, comparing, and exporting unit stats from in-game screenshots or live capture feeds (capture card --> OBS).
 
 Everything runs directly in the browser with no backend server required, with extracted rosters and save slots are stored locally in `localStorage`.
 
@@ -55,7 +55,7 @@ Everything runs directly in the browser with no backend server required, with ex
 - **Deployment:** GitHub Actions → GitHub Pages (`.github/workflows/deploy.yml`)
 
 ### Image Recognition & Performance Optimizations
-General-purpose OCR struggles with stylized serif game numbers and incurs high latency on full-table scans. This results in an unsatisfying experience with the app eroding user trust through capturing the wrong experience and feeling laggy when processing high volumes of information.
+General-purpose OCR struggles with stylized serif game numbers and incurs high latency on full-table scans. This results in an unsatisfying experience with the app eroding user trust through capturing the wrong values and feeling laggy when processing high volumes of information.
 
 This app uses a hybrid computer-vision pipeline optimized specifically for Fortune’s Weave’s UI:
 
