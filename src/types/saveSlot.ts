@@ -2,7 +2,9 @@ import type { RosterCache } from './unit';
 
 export const MAX_SAVE_SLOTS = 25;
 
-export type AppPage = 'extractor' | 'saved-rosters';
+export type AppPage = 'extractor' | 'saved-rosters' | 'view-roster';
+
+export type RosterSourceId = 'cache' | `slot-${number}`;
 
 export interface SaveSlot {
   slotId: number;

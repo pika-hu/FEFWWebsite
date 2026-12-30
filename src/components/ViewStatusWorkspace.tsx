@@ -65,6 +65,7 @@ interface SingleUnitBatchReviewData {
 }
 
 interface ViewStatusWorkspaceProps {
+  isActive: boolean;
   importMode: ImportMode;
   roster: RosterCache;
   protagonistName: string;
@@ -84,11 +85,13 @@ interface ViewStatusWorkspaceProps {
   onOpenLoadModal: () => void;
   onCopyJson: () => void;
   onExportJson: () => void;
+  onExportCsv: () => void;
   onClearCache: () => void;
   showToast: (message: string, tone?: ToastTone) => void;
 }
 
 export function ViewStatusWorkspace({
+  isActive,
   importMode,
   roster,
   protagonistName,
@@ -108,9 +111,13 @@ export function ViewStatusWorkspace({
   onOpenLoadModal,
   onCopyJson,
   onExportJson,
+  onExportCsv,
   onClearCache,
   showToast,
 }: ViewStatusWorkspaceProps) {
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+
   // Persistent viewport & digit template state
   const [viewport, setViewport] = useState<ViewportRect>(() => loadSavedViewport());
   const [customDigitOverrides, setCustomDigitOverrides] = useState<DigitTemplateBank>(() =>
@@ -535,6 +542,12 @@ export function ViewStatusWorkspace({
   }, []);
 
   useEffect(() => {
+    if (!isActive && isLive) {
+      stopScreenCapture();
+    }
+  }, [isActive, isLive, stopScreenCapture]);
+
+  useEffect(() => {
     return () => {
       cancelBatchRef.current = true;
       stopScreenCapture();
@@ -803,7 +816,7 @@ export function ViewStatusWorkspace({
       });
 
       const video = videoRef.current;
-      if (!video) {
+      if (!video || !isActiveRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -1159,6 +1172,7 @@ export function ViewStatusWorkspace({
           onImageFile={handleImageFile}
           onImageFiles={handleImageFiles}
           disabled={isBatchRunning}
+          pasteEnabled={isActive}
         />
 
         <BatchQueuePanel
@@ -1249,6 +1263,7 @@ export function ViewStatusWorkspace({
           onLoadRoster={onOpenLoadModal}
           onCopyJson={onCopyJson}
           onExportJson={onExportJson}
+          onExportCsv={onExportCsv}
           onClearCache={onClearCache}
         />
       </section>

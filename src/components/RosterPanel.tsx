@@ -18,6 +18,7 @@ interface RosterPanelProps {
   onLoadRoster: () => void;
   onCopyJson: () => void;
   onExportJson: () => void;
+  onExportCsv: () => void;
   onClearCache: () => void;
 }
 
@@ -29,6 +30,7 @@ export function RosterPanel({
   onLoadRoster,
   onCopyJson,
   onExportJson,
+  onExportCsv,
   onClearCache,
 }: RosterPanelProps) {
   const [filter, setFilter] = useState<RosterFilter>('all');
@@ -139,14 +141,33 @@ export function RosterPanel({
             </button>
             <button
               type="button"
+              onClick={onExportCsv}
+              className="px-2.5 py-1 bg-teal-600/25 hover:bg-teal-600/40 border border-teal-400/50 text-teal-200 rounded-md text-[11px] font-medium transition cursor-pointer"
+            >
+              Download CSV
+            </button>
+            <button
+              type="button"
               onClick={handleClearClick}
-              className={`px-2.5 py-1 border rounded-md text-[11px] font-medium transition cursor-pointer ${
+              title={clearArmed ? 'Click again to clear the active Cached Roster' : undefined}
+              className={`inline-grid place-items-center px-2.5 py-1 border rounded-md text-[11px] font-medium whitespace-nowrap transition cursor-pointer ${
                 clearArmed
                   ? 'bg-rose-700 hover:bg-rose-600 border-rose-500 text-white'
                   : 'bg-rose-950/60 hover:bg-rose-900/70 border-rose-800/60 text-rose-200'
               }`}
             >
-              {clearArmed ? 'Click again to confirm' : 'Clear Cached Roster'}
+              <span
+                aria-hidden={clearArmed}
+                className={`col-start-1 row-start-1 ${clearArmed ? 'invisible' : ''}`}
+              >
+                Clear Cached Roster
+              </span>
+              <span
+                aria-hidden={!clearArmed}
+                className={`col-start-1 row-start-1 ${clearArmed ? '' : 'invisible'}`}
+              >
+                Confirm Clear?
+              </span>
             </button>
           </div>
         </div>

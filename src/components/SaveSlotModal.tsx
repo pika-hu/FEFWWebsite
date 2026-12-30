@@ -263,7 +263,12 @@ export function SaveSlotModal({
                         type="button"
                         disabled={currentUnitCount === 0}
                         onClick={() => handleSaveSlotClick(slotId)}
-                        className={`px-3 py-1.5 rounded-md text-[11px] font-semibold border transition cursor-pointer disabled:opacity-40 disabled:pointer-events-none ${
+                        title={
+                          slot && isArmed
+                            ? `Click again to overwrite "${slot.name}"`
+                            : undefined
+                        }
+                        className={`inline-grid place-items-center px-3 py-1.5 rounded-md text-[11px] font-semibold border whitespace-nowrap transition cursor-pointer disabled:opacity-40 disabled:pointer-events-none ${
                           !slot
                             ? 'bg-emerald-600/90 hover:bg-emerald-500 border-emerald-500/60 text-white'
                             : isArmed
@@ -271,18 +276,36 @@ export function SaveSlotModal({
                               : 'bg-[#19313a] hover:bg-[#22424e] border-[#2d5361] text-amber-200'
                         }`}
                       >
-                        {!slot
-                          ? 'Save Here'
-                          : isArmed
-                            ? 'Click Again to Overwrite'
-                            : 'Overwrite'}
+                        {!slot ? (
+                          <span>Save Here</span>
+                        ) : (
+                          <>
+                            <span
+                              aria-hidden={isArmed}
+                              className={`col-start-1 row-start-1 ${isArmed ? 'invisible' : ''}`}
+                            >
+                              Overwrite
+                            </span>
+                            <span
+                              aria-hidden={!isArmed}
+                              className={`col-start-1 row-start-1 ${isArmed ? '' : 'invisible'}`}
+                            >
+                              Confirm?
+                            </span>
+                          </>
+                        )}
                       </button>
                     ) : (
                       <button
                         type="button"
                         disabled={!slot}
                         onClick={() => handleLoadSlotClick(slotId)}
-                        className={`px-3 py-1.5 rounded-md text-[11px] font-semibold border transition cursor-pointer disabled:opacity-30 disabled:pointer-events-none ${
+                        title={
+                          slot && isArmed
+                            ? `Click again to replace ${currentUnitCount} currently cached unit(s)`
+                            : undefined
+                        }
+                        className={`inline-grid place-items-center px-3 py-1.5 rounded-md text-[11px] font-semibold border whitespace-nowrap transition cursor-pointer disabled:opacity-30 disabled:pointer-events-none ${
                           !slot
                             ? 'bg-[#112128] border-[#1d343d] text-slate-500'
                             : isArmed
@@ -290,11 +313,24 @@ export function SaveSlotModal({
                               : 'bg-sky-700 hover:bg-sky-600 border-sky-500/60 text-white'
                         }`}
                       >
-                        {!slot
-                          ? 'Empty'
-                          : isArmed
-                            ? `Replace ${currentUnitCount} Unit(s)?`
-                            : 'Load Roster'}
+                        {!slot ? (
+                          <span>Empty</span>
+                        ) : (
+                          <>
+                            <span
+                              aria-hidden={isArmed}
+                              className={`col-start-1 row-start-1 ${isArmed ? 'invisible' : ''}`}
+                            >
+                              Load Roster
+                            </span>
+                            <span
+                              aria-hidden={!isArmed}
+                              className={`col-start-1 row-start-1 ${isArmed ? '' : 'invisible'}`}
+                            >
+                              Confirm?
+                            </span>
+                          </>
+                        )}
                       </button>
                     )}
                   </div>

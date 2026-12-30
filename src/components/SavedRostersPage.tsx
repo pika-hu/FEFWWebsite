@@ -14,29 +14,35 @@ import { MAX_SAVE_SLOTS, type SaveSlot, type SaveSlotMap } from '../types/saveSl
 type SlotListFilter = 'all' | 'occupied';
 
 interface SavedRostersPageProps {
+  isActive: boolean;
   slots: SaveSlotMap;
   activeSlotId: number | null;
   currentCacheCount: number;
   onLoadIntoExtractor: (slotId: number) => void;
+  onOpenInViewer: (slotId: number) => void;
   onRenameSlot: (slotId: number, name: string) => void;
   onDeleteSlot: (slotId: number) => void;
   onImportJsonToSlot: (slotId: number, rawText: string, fileName: string) => void;
   onCopySlotJson: (slot: SaveSlot) => void;
   onDownloadSlotJson: (slot: SaveSlot) => void;
+  onDownloadSlotCsv: (slot: SaveSlot) => void;
 }
 
 const ALL_SLOT_IDS = Array.from({ length: MAX_SAVE_SLOTS }, (_, idx) => idx + 1);
 
 export function SavedRostersPage({
+  isActive,
   slots,
   activeSlotId,
   currentCacheCount,
   onLoadIntoExtractor,
+  onOpenInViewer,
   onRenameSlot,
   onDeleteSlot,
   onImportJsonToSlot,
   onCopySlotJson,
   onDownloadSlotJson,
+  onDownloadSlotCsv,
 }: SavedRostersPageProps) {
   const firstOccupiedId = ALL_SLOT_IDS.find((id) => Boolean(slots[id])) ?? 1;
   const [selectedSlotId, setSelectedSlotId] = useState<number>(
@@ -61,6 +67,21 @@ export function SavedRostersPage({
     setLoadArmed(false);
     setSearchQuery('');
   }, [selectedSlotId, selectedSlot?.name]);
+
+  useEffect(() => {
+    if (!isActive) {
+      setDeleteArmed(false);
+      setLoadArmed(false);
+      if (deleteTimerRef.current !== null) {
+        window.clearTimeout(deleteTimerRef.current);
+        deleteTimerRef.current = null;
+      }
+      if (loadTimerRef.current !== null) {
+        window.clearTimeout(loadTimerRef.current);
+        loadTimerRef.current = null;
+      }
+    }
+  }, [isActive]);
 
   useEffect(() => {
     return () => {
@@ -349,22 +370,44 @@ export function SavedRostersPage({
                   <button
                     type="button"
                     onClick={handleLoadClick}
-                    className={`px-3 py-1.5 rounded-md text-xs font-semibold border transition cursor-pointer ${
+                    title={
+                      loadArmed
+                        ? `Click again to replace ${currentCacheCount} currently cached unit(s)`
+                        : undefined
+                    }
+                    className={`inline-grid place-items-center px-3 py-1.5 rounded-md text-xs font-semibold border whitespace-nowrap transition cursor-pointer ${
                       loadArmed
                         ? 'bg-amber-500 hover:bg-amber-400 border-amber-300 text-slate-950'
                         : 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500/60 text-white'
                     }`}
                   >
-                    {loadArmed
-                      ? `Replace ${currentCacheCount} Cached Unit(s)? Click Again`
-                      : 'Load into Extractor'}
+                    <span
+                      aria-hidden={loadArmed}
+                      className={`col-start-1 row-start-1 ${loadArmed ? 'invisible' : ''}`}
+                    >
+                      Load into Extractor
+                    </span>
+                    <span
+                      aria-hidden={!loadArmed}
+                      className={`col-start-1 row-start-1 ${loadArmed ? '' : 'invisible'}`}
+                    >
+                      Confirm Replace?
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenInViewer(selectedSlot.slotId)}
+                    className="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-md text-xs font-semibold whitespace-nowrap transition cursor-pointer"
+                  >
+                    View Table
                   </button>
                   <button
                     type="button"
                     onClick={handleTriggerImport}
-                    className="px-3 py-1.5 bg-sky-700/80 hover:bg-sky-600 border border-sky-500/50 text-white rounded-md text-xs font-medium transition cursor-pointer"
+                    title={`Import a roster JSON file into Slot ${selectedSlot.slotId}`}
+                    className="px-3 py-1.5 bg-sky-700/80 hover:bg-sky-600 border border-sky-500/50 text-white rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer"
                   >
-                    Import JSON into Slot
+                    Import JSON
                   </button>
                   <button
                     type="button"
@@ -376,22 +419,41 @@ export function SavedRostersPage({
                   <button
                     type="button"
                     onClick={() => onDownloadSlotJson(selectedSlot)}
-                    className="px-2.5 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 rounded-md text-xs font-medium transition cursor-pointer"
+                    className="px-2.5 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer"
                   >
                     Download JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDownloadSlotCsv(selectedSlot)}
+                    className="px-2.5 py-1.5 bg-teal-600/25 hover:bg-teal-600/40 border border-teal-400/50 text-teal-200 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer"
+                  >
+                    Download CSV
                   </button>
                 </div>
 
                 <button
                   type="button"
                   onClick={handleDeleteClick}
-                  className={`px-2.5 py-1.5 border rounded-md text-xs font-medium transition cursor-pointer ${
+                  title={deleteArmed ? 'Click again to permanently delete this slot' : undefined}
+                  className={`inline-grid place-items-center px-2.5 py-1.5 border rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer ${
                     deleteArmed
                       ? 'bg-rose-700 hover:bg-rose-600 border-rose-500 text-white'
                       : 'bg-rose-950/60 hover:bg-rose-900/70 border-rose-800/60 text-rose-200'
                   }`}
                 >
-                  {deleteArmed ? 'Click Again to Delete Slot' : 'Delete Slot'}
+                  <span
+                    aria-hidden={deleteArmed}
+                    className={`col-start-1 row-start-1 ${deleteArmed ? 'invisible' : ''}`}
+                  >
+                    Delete Slot
+                  </span>
+                  <span
+                    aria-hidden={!deleteArmed}
+                    className={`col-start-1 row-start-1 ${deleteArmed ? '' : 'invisible'}`}
+                  >
+                    Confirm Delete?
+                  </span>
                 </button>
               </div>
             </div>

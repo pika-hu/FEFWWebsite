@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Header } from './components/Header';
+import { KeepAliveView } from './components/KeepAliveView';
+import { RosterViewerPage } from './components/RosterViewerPage';
 import { SavedRostersPage } from './components/SavedRostersPage';
 import { SaveSlotModal, type SaveSlotModalMode } from './components/SaveSlotModal';
 import { ToastContainer } from './components/ToastContainer';
 import { UnitListWorkspace } from './components/UnitListWorkspace';
 import { ViewStatusWorkspace } from './components/ViewStatusWorkspace';
 import { useToasts } from './hooks/useToasts';
+import { downloadRosterCsv, downloadSlotCsv } from './services/csvExport';
 import {
   clearRosterCache,
   copyRosterJson,
@@ -28,11 +31,34 @@ import {
   readSaveSlots,
   writeSaveSlots,
 } from './services/saveSlotStore';
-import type { AppPage, SaveSlot, SaveSlotMap } from './types/saveSlot';
+import {
+  MAX_SAVE_SLOTS,
+  type AppPage,
+  type RosterSourceId,
+  type SaveSlot,
+  type SaveSlotMap,
+} from './types/saveSlot';
 import type { ImportMode, RosterCache, SavedUnit } from './types/unit';
 
 function getPageFromHash(): AppPage {
-  return window.location.hash === '#saved-rosters' ? 'saved-rosters' : 'extractor';
+  if (window.location.hash === '#saved-rosters') return 'saved-rosters';
+  if (window.location.hash === '#view-roster') return 'view-roster';
+  return 'extractor';
+}
+
+function getInitialViewerSources(
+  initialRoster: RosterCache,
+  initialSlots: SaveSlotMap,
+): RosterSourceId[] {
+  if (Object.keys(initialRoster).length > 0) {
+    return ['cache'];
+  }
+  for (let id = 1; id <= MAX_SAVE_SLOTS; id++) {
+    if (initialSlots[id]) {
+      return [`slot-${id}`];
+    }
+  }
+  return ['cache'];
 }
 
 export function App() {
@@ -45,6 +71,9 @@ export function App() {
   const [importMode, setImportMode] = useState<ImportMode>(() => loadImportMode());
   const [roster, setRoster] = useState<RosterCache>(() => readRosterCache());
   const [saveSlots, setSaveSlots] = useState<SaveSlotMap>(() => readSaveSlots());
+  const [viewerSources, setViewerSources] = useState<RosterSourceId[]>(() =>
+    getInitialViewerSources(readRosterCache(), readSaveSlots()),
+  );
   const [activeSlotId, setActiveSlotId] = useState<number | null>(null);
   const [saveSlotModalMode, setSaveSlotModalMode] = useState<SaveSlotModalMode>(null);
   const [protagonistName, setProtagonistName] = useState<string>(() => loadProtagonistName());
@@ -71,7 +100,12 @@ export function App() {
 
   const handleNavigate = useCallback((page: AppPage) => {
     setActivePage(page);
-    const nextHash = page === 'saved-rosters' ? '#saved-rosters' : '#extractor';
+    const nextHash =
+      page === 'saved-rosters'
+        ? '#saved-rosters'
+        : page === 'view-roster'
+          ? '#view-roster'
+          : '#extractor';
     if (window.location.hash !== nextHash) {
       window.location.hash = nextHash;
     }
@@ -128,6 +162,16 @@ export function App() {
   const handleExportJson = useCallback(() => {
     downloadRosterJson(rosterRef.current);
     showToast('Exported roster JSON file.', 'success');
+  }, [showToast]);
+
+  const handleExportCsv = useCallback(() => {
+    const count = Object.keys(rosterRef.current).length;
+    if (count === 0) {
+      showToast('Cached Roster is empty — add units before exporting CSV.', 'warn');
+      return;
+    }
+    downloadRosterCsv(rosterRef.current);
+    showToast(`Exported ${count} cached unit(s) to CSV.`, 'success');
   }, [showToast]);
 
   const handleClearCache = useCallback(() => {
@@ -213,6 +257,7 @@ export function App() {
       delete next[slotId];
       if (persistSaveSlots(next)) {
         if (activeSlotId === slotId) setActiveSlotId(null);
+        setViewerSources((prev) => prev.filter((id) => id !== `slot-${slotId}`));
         showToast(`Deleted "${existing.name}" from Slot ${slotId}.`, 'info');
       }
     },
@@ -253,10 +298,27 @@ export function App() {
     [showToast],
   );
 
+  const handleOpenSlotInViewer = useCallback(
+    (slotId: number) => {
+      if (!saveSlotsRef.current[slotId]) return;
+      setViewerSources([`slot-${slotId}`]);
+      handleNavigate('view-roster');
+    },
+    [handleNavigate],
+  );
+
   const handleDownloadSlotJson = useCallback(
     (slot: SaveSlot) => {
       downloadSlotJson(slot);
       showToast(`Downloaded "${slot.name}" JSON file.`, 'success');
+    },
+    [showToast],
+  );
+
+  const handleDownloadSlotCsv = useCallback(
+    (slot: SaveSlot) => {
+      downloadSlotCsv(slot);
+      showToast(`Downloaded "${slot.name}" CSV file.`, 'success');
     },
     [showToast],
   );
@@ -284,20 +346,39 @@ export function App() {
         onClose={() => setSaveSlotModalMode(null)}
       />
 
-      {activePage === 'saved-rosters' ? (
+      <KeepAliveView active={activePage === 'saved-rosters'}>
         <SavedRostersPage
+          isActive={activePage === 'saved-rosters'}
           slots={saveSlots}
           activeSlotId={activeSlotId}
           currentCacheCount={currentCacheCount}
           onLoadIntoExtractor={(slotId) => handleLoadFromSlot(slotId, true)}
+          onOpenInViewer={handleOpenSlotInViewer}
           onRenameSlot={handleRenameSlot}
           onDeleteSlot={handleDeleteSlot}
           onImportJsonToSlot={handleImportJsonToSlot}
           onCopySlotJson={(slot) => void handleCopySlotJson(slot)}
           onDownloadSlotJson={handleDownloadSlotJson}
+          onDownloadSlotCsv={handleDownloadSlotCsv}
         />
-      ) : importMode === 'view-status' ? (
+      </KeepAliveView>
+
+      <KeepAliveView active={activePage === 'view-roster'}>
+        <RosterViewerPage
+          isActive={activePage === 'view-roster'}
+          roster={roster}
+          slots={saveSlots}
+          selectedSources={viewerSources}
+          onChangeSelectedSources={setViewerSources}
+          onNavigateToExtractor={() => handleNavigate('extractor')}
+          onNavigateToSavedRosters={() => handleNavigate('saved-rosters')}
+          showToast={showToast}
+        />
+      </KeepAliveView>
+
+      <KeepAliveView active={activePage === 'extractor' && importMode === 'view-status'}>
         <ViewStatusWorkspace
+          isActive={activePage === 'extractor' && importMode === 'view-status'}
           importMode={importMode}
           roster={roster}
           protagonistName={protagonistName}
@@ -317,11 +398,15 @@ export function App() {
           onOpenLoadModal={() => setSaveSlotModalMode('load')}
           onCopyJson={() => void handleCopyJson()}
           onExportJson={handleExportJson}
+          onExportCsv={handleExportCsv}
           onClearCache={handleClearCache}
           showToast={showToast}
         />
-      ) : (
+      </KeepAliveView>
+
+      <KeepAliveView active={activePage === 'extractor' && importMode === 'unit-list'}>
         <UnitListWorkspace
+          isActive={activePage === 'extractor' && importMode === 'unit-list'}
           importMode={importMode}
           roster={roster}
           protagonistName={protagonistName}
@@ -340,10 +425,11 @@ export function App() {
           onOpenLoadModal={() => setSaveSlotModalMode('load')}
           onCopyJson={() => void handleCopyJson()}
           onExportJson={handleExportJson}
+          onExportCsv={handleExportCsv}
           onClearCache={handleClearCache}
           showToast={showToast}
         />
-      )}
+      </KeepAliveView>
     </>
   );
 }

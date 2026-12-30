@@ -5,9 +5,15 @@ interface DropzoneProps {
   onImageFile: (file: File) => void;
   onImageFiles?: (files: File[]) => void;
   disabled?: boolean;
+  pasteEnabled?: boolean;
 }
 
-export function Dropzone({ onImageFile, onImageFiles, disabled = false }: DropzoneProps) {
+export function Dropzone({
+  onImageFile,
+  onImageFiles,
+  disabled = false,
+  pasteEnabled = true,
+}: DropzoneProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -26,6 +32,8 @@ export function Dropzone({ onImageFile, onImageFiles, disabled = false }: Dropzo
   };
 
   useEffect(() => {
+    if (!pasteEnabled) return;
+
     const handlePaste = (e: ClipboardEvent) => {
       if (disabled) return;
       const items = e.clipboardData?.items || [];
@@ -45,7 +53,7 @@ export function Dropzone({ onImageFile, onImageFiles, disabled = false }: Dropzo
 
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [disabled, onImageFile, onImageFiles]);
+  }, [disabled, pasteEnabled, onImageFile, onImageFiles]);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];

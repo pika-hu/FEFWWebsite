@@ -75,6 +75,7 @@ import {
 import { UnitListRowCropStrip } from './UnitListRowCropStrip';
 
 interface UnitListWorkspaceProps {
+  isActive: boolean;
   importMode: ImportMode;
   roster: RosterCache;
   protagonistName: string;
@@ -93,6 +94,7 @@ interface UnitListWorkspaceProps {
   onOpenLoadModal: () => void;
   onCopyJson: () => void;
   onExportJson: () => void;
+  onExportCsv: () => void;
   onClearCache: () => void;
   showToast: (message: string, tone?: ToastTone) => void;
 }
@@ -107,6 +109,7 @@ const EMPTY_SESSION_STATS: LiveScrollSessionStats = {
 const LIVE_PREVIEW_INTERVAL_MS = 66; // ~15 fps smooth preview without GPU buffer churn
 
 export function UnitListWorkspace({
+  isActive,
   importMode,
   roster,
   protagonistName,
@@ -125,9 +128,13 @@ export function UnitListWorkspace({
   onOpenLoadModal,
   onCopyJson,
   onExportJson,
+  onExportCsv,
   onClearCache,
   showToast,
 }: UnitListWorkspaceProps) {
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+
   // Shared viewport & digit templates (reuses the built-in 0-9 bank + optional local overrides)
   const [viewport, setViewport] = useState<ViewportRect>(() => loadSavedViewport());
   const [customDigitOverrides, setCustomDigitOverrides] = useState<DigitTemplateBank>(() =>
@@ -588,6 +595,12 @@ export function UnitListWorkspace({
   }, []);
 
   useEffect(() => {
+    if (!isActive && isLive) {
+      stopScreenCapture();
+    }
+  }, [isActive, isLive, stopScreenCapture]);
+
+  useEffect(() => {
     return () => {
       cancelBatchRef.current = true;
       stopScreenCapture();
@@ -620,8 +633,9 @@ export function UnitListWorkspace({
       ]);
 
       const video = videoRef.current;
-      if (!video) {
+      if (!video || !isActiveRef.current) {
         stream.getTracks().forEach((t) => t.stop());
+        setLiveStatusLabel('Disconnected');
         return;
       }
 
@@ -1301,6 +1315,7 @@ export function UnitListWorkspace({
           onImageFile={handleImageFile}
           onImageFiles={handleImageFiles}
           disabled={isBatchRunning}
+          pasteEnabled={isActive}
         />
 
         {/* Multi-Screenshot Batch Queue (appears when 2+ files are uploaded) */}
@@ -1420,6 +1435,7 @@ export function UnitListWorkspace({
           onLoadRoster={onOpenLoadModal}
           onCopyJson={onCopyJson}
           onExportJson={onExportJson}
+          onExportCsv={onExportCsv}
           onClearCache={onClearCache}
         />
       </section>

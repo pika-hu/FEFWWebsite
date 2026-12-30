@@ -64,6 +64,17 @@ export function Header({ activePage, savedSlotCount, onNavigate }: HeaderProps) 
               </span>
             )}
           </a>
+          <a
+            href="#view-roster"
+            aria-current={activePage === 'view-roster' ? 'page' : undefined}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('view-roster');
+            }}
+            className={navLinkClass(activePage === 'view-roster')}
+          >
+            View Roster
+          </a>
         </nav>
       </div>
     </header>
